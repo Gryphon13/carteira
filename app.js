@@ -2410,6 +2410,8 @@ async function runSync(walletId, wbtn) {
     if (errs.length) toast(`<b>${errs.length} carteira(s) com problema</b>${errs.map((c) => `<div>✗ ${esc(c.carteira)}: ${esc(c.erro)}</div>`).join("")}`, "err", 15000);
     else toast(`✓ <b>Saldos atualizados</b> (${(data.carteiras || []).length} carteira(s)).`, "ok");
     await loadAll();
+    // compras e vendas da Binance vêm por outra consulta (mais lenta): roda em segundo plano
+    if (!walletId || S.wallets.find((w) => w.id === walletId)?.kind === "binance") bgHistorico();
   } catch (e) {
     rep.innerHTML = `<div class="err">Erro: ${esc(e.message)}</div>`;
     wait.remove();
@@ -2796,6 +2798,31 @@ async function importBinanceCSV(files) {
 }
 
 // histórico da Binance (compras, vendas, convert, compras com reais) → preço médio
+let binHistBusy = false;
+async function bgHistorico() {
+  if (binHistBusy || !S.wallets.some((w) => w.active && w.kind === "binance")) return;
+  binHistBusy = true;
+  const wait = toast("Buscando compras e vendas novas na Binance… (uns 30 a 60 segundos, pode continuar usando)", "info", 0);
+  try {
+    const { data, error } = await sb.functions.invoke("historico", { body: {}, region: REGION });
+    if (error) {
+      let msg = error.message;
+      try { msg = (await error.context.json()).erro || msg; } catch { /* */ }
+      throw new Error(msg);
+    }
+    wait.remove();
+    const n = (data.spot?.novas || 0) + (data.convert?.novas || 0) + (data.compras_com_reais?.novas || 0);
+    if (n) {
+      toast(`✓ <b>${n} compra(s)/venda(s) nova(s) da Binance</b> importada(s); preço médio atualizado.`, "ok");
+      await loadAll();
+    } else toast("Nenhuma compra ou venda nova na Binance desde a última consulta.", "info", 4000);
+  } catch (e) {
+    wait.remove();
+    toast(`✗ <b>Não consegui buscar as operações da Binance</b>: ${esc(e.message)}`, "err", 15000);
+  } finally {
+    binHistBusy = false;
+  }
+}
 async function runHist(btn, keep, quiet) {
   const rep = reportBox();
   btn && (btn.disabled = true);
