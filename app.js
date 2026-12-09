@@ -791,7 +791,7 @@ function renderAssetMovs(sym) {
   $("#d-movs").innerHTML = `${srcChips}
     <div class="d-sum">
       <div class="stat"><div class="muted small">Comprado (${cnt("buy")})</div><div class="v up">${qty(sum("buy"))}</div><div class="sub2">${money(buyU, "USD")} · ${money(buyB, "BRL")}</div></div>
-      ${pnlN ? `<div class="stat"><div class="muted small">Resultado das compras hoje</div><div class="v ${cls(pnlU)}">${S.hide ? MASK : sgn(pnlU, (v) => money(v, "USD"))}</div><div class="sub2"><span class="${cls(pnlB)}">${S.hide ? MASK : sgn(pnlB, (v) => money(v, "BRL"))}</span> · ${pct(pnlCostU ? pnlU / pnlCostU : null)} em US$ · ${pct(pnlCostB ? pnlB / pnlCostB : null)} em R$</div></div>` : ""}
+      ${pnlN ? `<div class="stat" title="Soma de todas as compras listadas comparadas ao preço de agora, inclusive moedas que depois foram vendidas ou transferidas"><div class="muted small">Compras × preço de hoje</div><div class="v ${cls(pnlU)}">${S.hide ? MASK : sgn(pnlU, (v) => money(v, "USD"))}</div><div class="sub2"><span class="${cls(pnlB)}">${S.hide ? MASK : sgn(pnlB, (v) => money(v, "BRL"))}</span> · ${pct(pnlCostU ? pnlU / pnlCostU : null)} em US$ · ${pct(pnlCostB ? pnlB / pnlCostB : null)} em R$</div></div>` : ""}
       <div class="stat"><div class="muted small">Vendido / usado (${cnt("sell")})</div><div class="v down">${qty(sum("sell"))}</div><div class="sub2">${money(sellU, "USD")} · ${money(sellB, "BRL")}</div></div>
       <div class="stat"><div class="muted small">Entradas (${cnt("in")})</div><div class="v">${qty(sum("in"))}</div></div>
       <div class="stat"><div class="muted small">Saídas (${cnt("out")})</div><div class="v">${qty(sum("out"))}</div></div>
