@@ -410,8 +410,11 @@ label.inline select { width: auto; }
 
 /* fita de cotações própria (plano B do TradingView) */
 .nt-tape { overflow: hidden; height: 46px; display: flex; align-items: center; mask-image: linear-gradient(90deg, transparent, #000 3%, #000 97%, transparent); }
-.nt-track { display: inline-flex; gap: 28px; white-space: nowrap; animation: nt-scroll 60s linear infinite; padding-left: 28px; }
-.nt-tape:hover .nt-track { animation-play-state: paused; }
+.nt-track { display: inline-flex; gap: 28px; white-space: nowrap; padding-left: 28px; will-change: transform; }
+.nt-tape { cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.nt-tape.dragging { cursor: grabbing; }
+.nt-item { cursor: pointer; }
+.nt-item img { pointer-events: none; -webkit-user-drag: none; }
 .nt-item { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .nt-item .ico, .nt-item img { width: 18px; height: 18px; }
 .nt-p { font-variant-numeric: tabular-nums; }
@@ -419,3 +422,16 @@ label.inline select { width: auto; }
 @keyframes nt-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
 .tv-fail { padding: 10px 12px; border-radius: 10px; background: var(--panel-2); color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 .fb-chart { height: calc(100% - 44px); min-height: 360px; }
+
+/* rosca: nome do ativo no centro */
+.pie-center-n { font: 600 12px Inter, sans-serif; }
+#pie path { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.pl-row { cursor: pointer; }
+/* resultado das compras */
+.pnl-cell { white-space: nowrap; }
+/* app instalado no iPhone (PWA): respeita o entalhe e a barra de baixo */
+@media (display-mode: standalone) {
+  body { padding-bottom: env(safe-area-inset-bottom); }
+  header.top { padding-top: calc(10px + env(safe-area-inset-top)); padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+  .login { padding-top: env(safe-area-inset-top); }
+}

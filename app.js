@@ -632,17 +632,39 @@ function renderPie() {
     return `<path data-i="${i}" d="${path}" fill="${d.color}" stroke="var(--panel)" stroke-width="2" fill-rule="evenodd"><title>${esc(tip)}</title></path>`;
   });
   const mainTotal = S.ccy === "BRL" ? total : total / rate();
+  S.pieInfo = { data, total, mainTotal };
   $("#pie").innerHTML = `<svg viewBox="0 0 220 220" role="img" aria-label="Composição da carteira">${paths.join("")}
-    <text x="110" y="108" text-anchor="middle" class="pie-center-v">${esc(money(mainTotal))}</text>
-    <text x="110" y="126" text-anchor="middle" class="pie-center-l">${S.pieMode === "ativo" ? "por ativo" : "por onde está"}</text></svg>`;
+    <text x="110" y="100" text-anchor="middle" class="pie-center-n" id="pie-cn"></text>
+    <text x="110" y="${S.pieSel != null ? 120 : 108}" text-anchor="middle" class="pie-center-v" id="pie-cv"></text>
+    <text x="110" y="${S.pieSel != null ? 137 : 126}" text-anchor="middle" class="pie-center-l" id="pie-cl"></text></svg>`;
   $("#pie-legend").innerHTML = data
     .map((d, i) => `<div class="pl-row" data-i="${i}" title="${esc(d.other ? d.other.join(", ") : d.name)}"><i style="background:${d.color}"></i><span>${esc(d.name)}</span><span class="pc">${((d.brl / total) * 100).toFixed(1).replace(".", ",")}%</span><span class="vv">${dualBrl(d.brl)}</span></div>`)
     .join("");
+  if (S.pieSel != null && !data[S.pieSel]) S.pieSel = null;
+  pieHover(S.pieSel);
 }
+// destaca uma fatia (mouse no computador; toque no celular) e mostra o ativo e a % no centro da rosca
 function pieHover(i) {
+  if (i == null && S.pieSel != null) i = S.pieSel; // fatia escolhida pelo toque continua marcada
   $("#pie").classList.toggle("hovering", i != null);
   document.querySelectorAll("#pie path").forEach((p) => p.classList.toggle("on", p.dataset.i === String(i)));
   document.querySelectorAll(".pl-row").forEach((p) => p.classList.toggle("on", p.dataset.i === String(i)));
+  const info = S.pieInfo, cn = $("#pie-cn"), cv = $("#pie-cv"), cl = $("#pie-cl");
+  if (!info || !cv) return;
+  const d = i != null ? info.data[i] : null;
+  if (d) {
+    const pctTxt = ((d.brl / info.total) * 100).toFixed(1).replace(".", ",") + "%";
+    cn.textContent = d.name.length > 16 ? d.name.slice(0, 15) + "…" : d.name;
+    cn.style.fill = d.color;
+    cv.textContent = pctTxt;
+    cl.textContent = S.hide ? "" : money(S.ccy === "BRL" ? d.brl : d.brl / rate());
+    cv.setAttribute("y", 121); cl.setAttribute("y", 138);
+  } else {
+    cn.textContent = "";
+    cv.textContent = money(info.mainTotal);
+    cl.textContent = S.pieMode === "ativo" ? "por ativo" : "por onde está";
+    cv.setAttribute("y", 108); cl.setAttribute("y", 126);
+  }
 }
 
 const isSpamSym = (sym) => {
@@ -751,27 +773,42 @@ function renderAssetMovs(sym) {
     Promise.all([dailyCloses(sym + "USDT", from), dailyCloses("USDTBRL", from)]).then(() => { if (S.detail?.sym === sym) renderAssetMovs(sym); }).catch(() => {});
   }
   const tot = (d) => list.filter((x) => x.dir === d && x.usdTotal != null).reduce((a, x) => [a[0] + x.usdTotal, a[1] + x.usdTotal * (brlAt(x.ms) || 0)], [0, 0]);
+  // compras: quanto cada uma ganha ou perde com o preço de agora
+  const pxNow = curPx(sym), fxNow = rate();
+  let pnlU = 0, pnlB = 0, pnlCostU = 0, pnlCostB = 0, pnlN = 0;
+  for (const x of list) {
+    x.pnl = null;
+    if (x.dir !== "buy" || x.usdUnit == null || !pxNow || !x.amount) continue;
+    const costB = x.usdTotal * (brlAt(x.ms) || 0), nowU = pxNow * x.amount, nowB = fxNow ? nowU * fxNow : null;
+    x.pnl = { u: nowU - x.usdTotal, pu: nowU / x.usdTotal - 1, b: nowB != null && costB ? nowB - costB : null, pb: nowB != null && costB ? nowB / costB - 1 : null };
+    pnlU += x.pnl.u; pnlCostU += x.usdTotal; pnlN++;
+    if (x.pnl.b != null) { pnlB += x.pnl.b; pnlCostB += costB; }
+  }
+  const sgn = (v, f) => (v == null ? "—" : (v > 0 ? "+" : v < 0 ? "−" : "") + f(Math.abs(v)));
+  const pnlCell = (p) => !p ? "" : `<span class="${cls(p.u)}">${S.hide ? MASK : sgn(p.u, (v) => money(v, "USD"))} <span class="small">(${pct(p.pu)})</span></span>${p.b != null ? `<div class="sub2 ${cls(p.b)}">${S.hide ? MASK : sgn(p.b, (v) => money(v, "BRL"))} <span class="small">(${pct(p.pb)})</span></div>` : ""}`;
   const [buyU, buyB] = tot("buy"), [sellU, sellB] = tot("sell");
   $("#d-tabs").querySelector('[data-t="movs"]').textContent = `Movimentações (${all.length})`;
   $("#d-movs").innerHTML = `${srcChips}
     <div class="d-sum">
       <div class="stat"><div class="muted small">Comprado (${cnt("buy")})</div><div class="v up">${qty(sum("buy"))}</div><div class="sub2">${money(buyU, "USD")} · ${money(buyB, "BRL")}</div></div>
+      ${pnlN ? `<div class="stat"><div class="muted small">Resultado das compras hoje</div><div class="v ${cls(pnlU)}">${S.hide ? MASK : sgn(pnlU, (v) => money(v, "USD"))}</div><div class="sub2"><span class="${cls(pnlB)}">${S.hide ? MASK : sgn(pnlB, (v) => money(v, "BRL"))}</span> · ${pct(pnlCostU ? pnlU / pnlCostU : null)} em US$ · ${pct(pnlCostB ? pnlB / pnlCostB : null)} em R$</div></div>` : ""}
       <div class="stat"><div class="muted small">Vendido / usado (${cnt("sell")})</div><div class="v down">${qty(sum("sell"))}</div><div class="sub2">${money(sellU, "USD")} · ${money(sellB, "BRL")}</div></div>
       <div class="stat"><div class="muted small">Entradas (${cnt("in")})</div><div class="v">${qty(sum("in"))}</div></div>
       <div class="stat"><div class="muted small">Saídas (${cnt("out")})</div><div class="v">${qty(sum("out"))}</div></div>
     </div>
-    <p class="muted small">Valores em US$ e R$ na data de cada movimentação. Nas entradas e saídas sem preço próprio, uso o fechamento do dia (marcado com ≈).</p>
+    <p class="muted small">Valores em US$ e R$ na data de cada movimentação. Nas entradas e saídas sem preço próprio, uso o fechamento do dia (marcado com ≈). "Resultado hoje": em cada compra, quanto ela vale agora comparado ao que custou (em US$ e em R$, com o dólar de cada data).</p>
     <div class="table-wrap"><table class="assets">
-      <tr><th>Data</th><th>Tipo</th><th>Quantidade</th><th>Preço unitário</th><th class="hide-sm">Total</th><th class="hide-sm">Onde / detalhe</th><th></th></tr>
+      <tr><th>Data</th><th>Tipo</th><th>Quantidade</th><th>Preço unitário</th><th class="hide-sm">Total</th><th title="Nas compras: quanto ganha ou perde com o preço de agora">Resultado hoje</th><th class="hide-sm">Onde / detalhe</th><th></th></tr>
       ${list.map((x) => `<tr>
         <td>${x.t.ts ? new Date(x.t.ts).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" }) : "—"}</td>
         <td><span class="${x.dir === "buy" || x.dir === "in" ? "up" : x.dir === "sell" || x.dir === "out" ? "down" : ""}">${dname[x.dir] || x.dir}</span></td>
         <td>${qty(x.amount)}</td>
         <td>${x.market ? '<span class="muted" title="fechamento do dia">≈ </span>' : ""}${dualAt(x.usdUnit, x.ms, price)}${x.unitAsset && !STABLE.has(x.unitAsset) && x.unitAsset !== "BRL" && x.unitAsset !== "USD" ? `<div class="nets-small">${unitFmt(x.unit, x.unitAsset)}</div>` : ""}</td>
         <td class="hide-sm">${S.hide ? MASK : dualAt(x.usdTotal, x.ms, money)}</td>
+        <td class="pnl-cell">${pnlCell(x.pnl)}</td>
         <td class="hide-sm det"><span class="nets-small cp" title="${esc(x.t.counterparty || "")}">${esc(x.t.source)} · ${esc(NET[x.t.network] || x.t.network)}${(x.swapped ? x.desc : x.t.counterparty) ? " · " + esc(shortAddr(x.swapped ? x.desc : x.t.counterparty)) : ""}</span></td>
         <td>${x.t.url ? `<a href="${esc(x.t.url)}" target="_blank" rel="noopener">ver ↗</a>` : ""}</td>
-      </tr>`).join("") || (all.length ? '<tr><td colspan="7" class="empty">Nenhuma movimentação nas origens escolhidas.</td></tr>' : '<tr><td colspan="7" class="empty">Nenhuma movimentação registrada para este ativo.</td></tr>')}
+      </tr>`).join("") || (all.length ? '<tr><td colspan="8" class="empty">Nenhuma movimentação nas origens escolhidas.</td></tr>' : '<tr><td colspan="8" class="empty">Nenhuma movimentação registrada para este ativo.</td></tr>')}
     </table></div>`;
 }
 function showDetailTab(tab) {
@@ -1095,6 +1132,11 @@ function newTopic() {
   const a = new Uint8Array(12);
   crypto.getRandomValues(a);
   return "carteira-" + [...a].map((b) => "abcdefghijkmnpqrstuvwxyz23456789"[b % 32]).join("");
+}
+
+// ------------------------------------------------------------------ app instalável (PWA)
+if ("serviceWorker" in navigator && location.protocol === "https:") {
+  addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch((e) => console.warn("service worker", e)));
 }
 
 // ------------------------------------------------------------------ tema claro / escuro
@@ -1615,12 +1657,8 @@ function renderTape() {
   if (!top.length && !watch.length) symbols.unshift({ proName: "BINANCE:BTCUSDT", title: "BTC" }, { proName: "BINANCE:ETHUSDT", title: "ETH" });
   const seen = new Set();
   symbols = symbols.filter((x) => !seen.has(x.proName) && seen.add(x.proName)).slice(0, 40);
-  if (S.tapeNative) return renderNativeTape();
-  tvWidget($("#tv-tape"), "ticker-tape", { symbols, showSymbolLogo: true, isTransparent: true, displayMode: "adaptive", colorTheme: theme(), locale: "br" }, () => {
-    S.tapeNative = true; // não tenta de novo até recarregar a página
-    console.warn("TradingView não carregou: usando a fita de cotações própria");
-    renderNativeTape();
-  });
+  // fita própria (dá para arrastar com o mouse ou o dedo); o widget do TradingView não permite arrastar
+  renderNativeTape();
 }
 // fita de cotações própria (preços ao vivo da Binance + B3/Ibovespa/dólar do app), sem depender do TradingView
 function tapeItems() {
@@ -1644,10 +1682,68 @@ function renderNativeTape() {
   const items = tapeItems();
   S.tapeItems = items;
   const one = items.map((it) => `<span class="nt-item" data-tk="${esc(it.k)}">${it.icon || ""}<b>${esc(it.label)}</b> <span class="nt-p"></span> <span class="nt-ch"></span></span>`).join("");
-  el.innerHTML = `<div class="nt-tape" title="Cotações do próprio app (o TradingView não carregou nesta conexão)"><div class="nt-track">${one}${one}</div></div>`;
-  const track = el.querySelector(".nt-track");
-  track.style.animationDuration = Math.max(30, items.length * 4) + "s";
+  el.innerHTML = `<div class="nt-tape" title="Arraste para os lados para ver os outros ativos; toque num ativo para abrir"><div class="nt-track">${one}${one}</div></div>`;
+  S.tapeNative = true;
+  tapeMotion(el.querySelector(".nt-tape"), el.querySelector(".nt-track"));
   updateNativeTape();
+}
+// rolagem automática da fita + arrastar com mouse/dedo (com embalo ao soltar)
+let tapeAnim = null;
+function tapeMotion(box, track) {
+  if (tapeAnim) cancelAnimationFrame(tapeAnim.raf);
+  const st = (tapeAnim = { raf: 0, x: tapeAnim?.x || 0, v: 0, drag: null, hover: false, last: performance.now() });
+  const SPEED = 40; // px por segundo
+  const wrap = () => {
+    const half = track.scrollWidth / 2;
+    if (!half) return;
+    while (st.x <= -half) st.x += half;
+    while (st.x > 0) st.x -= half;
+  };
+  const tick = (now) => {
+    const dt = Math.min(0.1, (now - st.last) / 1000);
+    st.last = now;
+    if (!st.drag) {
+      if (Math.abs(st.v) > 5) { st.x += st.v * dt; st.v *= Math.pow(0.05, dt); } // embalo
+      else if (!st.hover) st.x -= SPEED * dt;
+    }
+    wrap();
+    track.style.transform = `translate3d(${st.x}px,0,0)`;
+    st.raf = requestAnimationFrame(tick);
+  };
+  st.raf = requestAnimationFrame(tick);
+  box.onpointerenter = (e) => { if (e.pointerType === "mouse") st.hover = true; };
+  box.onpointerleave = () => { st.hover = false; };
+  box.onpointerdown = (e) => {
+    st.drag = { x0: e.clientX, y0: e.clientY, sx: st.x, moved: 0, t: performance.now(), lx: e.clientX, id: e.pointerId };
+    st.v = 0;
+  };
+  box.onpointermove = (e) => {
+    const d = st.drag;
+    if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x0;
+    if (!d.cap && Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(e.clientY - d.y0)) { d.cap = true; box.setPointerCapture(e.pointerId); box.classList.add("dragging"); }
+    if (!d.cap) return;
+    const now = performance.now();
+    st.v = ((e.clientX - d.lx) / Math.max(1, now - d.t)) * 1000;
+    d.t = now; d.lx = e.clientX;
+    d.moved = Math.max(d.moved, Math.abs(dx));
+    st.x = d.sx + dx;
+  };
+  const end = (e) => {
+    const d = st.drag;
+    if (!d || d.id !== e.pointerId) return;
+    st.drag = null;
+    box.classList.remove("dragging");
+    if (!d.cap) { // foi um toque: abre o ativo
+      st.v = 0;
+      const it = e.target.closest?.("[data-tk]");
+      const k = it?.dataset.tk || "";
+      if (k.startsWith("c:")) openAsset(k.slice(2));
+      else if (k.startsWith("b:")) openAsset(k.slice(2), true);
+    }
+  };
+  box.onpointerup = end;
+  box.onpointercancel = end;
 }
 function updateNativeTape() {
   if (!S.tapeNative || !S.tapeItems) return;
@@ -3272,8 +3368,22 @@ function bind() {
   });
   $("#pie").addEventListener("mouseover", (e) => { const p = e.target.closest("path"); pieHover(p ? p.dataset.i : null); });
   $("#pie").addEventListener("mouseleave", () => pieHover(null));
+  // toque (celular) ou clique: fixa a fatia; tocar de novo ou fora dela solta
+  $("#pie").addEventListener("click", (e) => {
+    const p = e.target.closest("path");
+    const i = p ? Number(p.dataset.i) : null;
+    S.pieSel = i == null || S.pieSel === i ? null : i;
+    pieHover(S.pieSel);
+  });
   $("#pie-legend").addEventListener("mouseover", (e) => { const r = e.target.closest(".pl-row"); pieHover(r ? r.dataset.i : null); });
   $("#pie-legend").addEventListener("mouseleave", () => pieHover(null));
+  $("#pie-legend").addEventListener("click", (e) => {
+    const r = e.target.closest(".pl-row");
+    if (!r) return;
+    const i = Number(r.dataset.i);
+    S.pieSel = S.pieSel === i ? null : i;
+    pieHover(S.pieSel);
+  });
   $("#modal").addEventListener("click", (e) => e.target.id === "modal" && closeModal());
   document.addEventListener("keydown", (e) => e.key === "Escape" && closeModal());
   $("#d-form").addEventListener("submit", async (e) => {
