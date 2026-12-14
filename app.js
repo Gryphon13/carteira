@@ -2241,7 +2241,7 @@ async function renderIRPend(Y, gains, stableGains) {
     else items.push(["ok", `${Y} marcado como declarado em ${new Date(dec.declared_at).toLocaleDateString("pt-BR")}: os números continuam iguais.`]);
   }
   const decBtn = Y < new Date().getFullYear()
-    ? `<div class="row-flex"><button class="btn small ${dec ? "ghost" : ""}" type="button" id="ir-declare">${dec ? `Atualizar o registro de ${Y} como declarado` : `Marcar ${Y} como declarado`}</button><span class="muted small">Guarda lucro (${brlFmt(lucroY)}) e custo em 31/12 (${brlFmt(bensY)}) para avisar se algum recálculo mudar esse ano.</span></div>`
+    ? bensY == null ? `<p class="muted small">O botão para marcar ${Y} como declarado aparece quando o custo em 31/12 terminar de ser calculado (abra o Painel uma vez e volte).</p>` : `<div class="row-flex"><button class="btn small ${dec ? "ghost" : ""}" type="button" id="ir-declare">${dec ? `Atualizar o registro de ${Y} como declarado` : `Marcar ${Y} como declarado`}</button><span class="muted small">Guarda lucro (${brlFmt(lucroY)}) e custo em 31/12 (${brlFmt(bensY)}) para avisar se algum recálculo mudar esse ano.</span></div>`
     : "";
   $("#ir-pend-sum").textContent = items.filter((i) => i[0] === "warn").length ? `${items.filter((i) => i[0] === "warn").length} para resolver` : "nada bloqueando";
   $("#ir-pend").innerHTML = (items.length
@@ -2328,6 +2328,7 @@ async function renderIR() {
     return m;
   };
   S.irNoCost = [];
+  S.irBensTot = null; // não reaproveita o custo de outro ano
   if (!S.yearEnd) {
     $("#ir-bens").innerHTML = "";
     $("#ir-bens-note").innerHTML = "Calculando as quantidades de cada fim de ano… (abra o Painel uma vez e volte aqui se demorar)";
