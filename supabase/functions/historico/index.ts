@@ -19,6 +19,8 @@ const BINANCE = "https://api.binance.com";
 const DAY = 86_400_000;
 const START = Date.UTC(2019, 0, 1); // até onde voltar no tempo
 const XFER_LIVE = true;
+// baixas com data (2ª auditoria, item 01): só na simulação até o Fábio ver a comparação
+const DATED_LIVE = false;
 const QUOTES = ["USDT", "FDUSD", "USDC", "BRL", "BTC", "ETH", "BNB", "BUSD", "TUSD"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -270,7 +272,7 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   rep.transferencias = xfer.stats;
   if (xfer.ambiguous.length) rep.transferencias_ambiguas = xfer.ambiguous.slice(0, 100);
   // 01 — saídas das carteiras sem destino conhecido: baixa na própria data
-  const wOuts = opts.dry || XFER_LIVE ? unmatchedWalletOuts(wtx, xfer.walletUsed) : [];
+  const wOuts = opts.dry || DATED_LIVE ? unmatchedWalletOuts(wtx, xfer.walletUsed) : [];
   const datedOut: any[] = [];
   // "Asset Recovery" (sai o token antigo) + "Token Swap - Distribution" (entra o novo) em até 4 dias = troca de nome
   const used = new Set<any>();
