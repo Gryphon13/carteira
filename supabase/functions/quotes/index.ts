@@ -121,7 +121,9 @@ Deno.serve(async (req) => {
   if (body.bench) {
     const from = /^\d{4}-\d{2}-\d{2}$/.test(body.from || "") ? body.from : "2021-01-01";
     const [sptr, usdbrl, ibov, cdiS] = await Promise.all([history("^SP500TR", from), history("BRL=X", from), history("^BVSP", from), cdi(from)]);
-    return json({ sp500tr: sptr.length ? sptr : await history("^GSPC", from), usdbrl, ibov, cdi: cdiS });
+    // se a série com dividendos falhar, devolve a sem dividendos e DIZ qual foi usada
+    const sp = sptr.length ? sptr : await history("^GSPC", from);
+    return json({ sp500tr: sp, sp_serie: sptr.length ? "^SP500TR" : sp.length ? "^GSPC" : null, usdbrl, ibov, cdi: cdiS });
   }
   if (body.history) {
     const sym = String(body.history).trim().toUpperCase();

@@ -82,20 +82,28 @@ export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: a
   return { map, apiKeep, stats, walletUsed, ambiguous };
 }
 
-// saídas das suas carteiras que não casaram com nada: viram baixa na data (exceto staking que volta)
+// saídas das suas carteiras que não casaram com nada viram baixa NA DATA, mas só a parte que nunca voltou:
+// moeda que sai para um destino desconhecido e depois entra de volta (outra carteira sua não cadastrada,
+// staking, troca e destroca) não é venda. Entradas sem origem conhecida "devolvem" as saídas mais antigas (FIFO).
 export function unmatchedWalletOuts(wtx: any[], walletUsed: Set<any>) {
-  const free = wtx.filter((r) => !walletUsed.has(r) && Number(r.amount) > 0);
-  const ins = free.filter((r) => r.direction === "in");
-  const backUsed = new Set<any>();
-  const out: any[] = [];
-  for (const r of free.filter((r) => r.direction === "out")) {
-    if (isStab(r.symbol)) continue;
-    if (isStakingPool(r.counterparty)) continue;
-    // enviou e depois recebeu de volta do mesmo endereço (staking, empréstimo): não é venda
-    const back = ins.find((i) => !backUsed.has(i) && i.counterparty && i.counterparty === r.counterparty && norm(i.symbol) === norm(r.symbol) &&
-      T(i) > T(r) && Number(i.amount) >= Number(r.amount) * 0.9);
-    if (back) { backUsed.add(back); continue; }
-    out.push(r);
+  const free = wtx.filter((r) => !walletUsed.has(r) && Number(r.amount) > 0 && !isStab(r.symbol))
+    .sort((a, b) => T(a) - T(b));
+  const open = new Map<string, { r: any; left: number }[]>(); // saídas ainda sem volta, por ativo
+  for (const r of free) {
+    const k = norm(r.symbol);
+    if (r.direction === "out") {
+      if (isStakingPool(r.counterparty)) continue; // staking da Polkadot: continua sendo seu
+      (open.get(k) || open.set(k, []).get(k)!).push({ r, left: Number(r.amount) });
+    } else {
+      let q = Number(r.amount);
+      for (const o of open.get(k) || []) {
+        if (q <= 1e-12) break;
+        const take = Math.min(q, o.left);
+        o.left -= take; q -= take;
+      }
+    }
   }
-  return out;
+  const out: any[] = [];
+  for (const list of open.values()) for (const o of list) if (o.left > 1e-9) out.push({ ...o.r, amount: o.left, parcial: o.left < Number(o.r.amount) - 1e-9 });
+  return out.sort((a, b) => T(a) - T(b));
 }

@@ -7,6 +7,8 @@ const DAY = DAY_MS;
 export function pnlFor({ amount, p, fx, st = {}, cb = null }) {
   // custo em US$ e em R$: o resultado em reais usa o dólar da época de cada compra (não o de hoje)
   let pnlUsd = null, costUsd = null, costBrl = null;
+  // usdApprox: custo em US$ convertido pelo dólar de HOJE (preço médio manual só em R$)
+  let usdApprox = false;
   if (st.avg_cost_usd && p != null) {
     costUsd = st.avg_cost_usd * amount;
     if (st.avg_cost_brl) costBrl = st.avg_cost_brl * amount;
@@ -15,6 +17,7 @@ export function pnlFor({ amount, p, fx, st = {}, cb = null }) {
     costBrl = st.avg_cost_brl * amount;
     costUsd = costBrl / fx;
     pnlUsd = p * amount - costUsd;
+    usdApprox = true;
   }
   let avgSrc = st.avg_cost_usd || st.avg_cost_brl ? "manual" : null;
   if (!avgSrc && cb && Number(cb.qty) > 0 && p != null) {
@@ -28,8 +31,9 @@ export function pnlFor({ amount, p, fx, st = {}, cb = null }) {
   const fxKnown = costBrl != null;
   if (costBrl == null && costUsd != null && fx) costBrl = costUsd * fx;
   const pnlBrl = costBrl != null && valueBrl != null ? valueBrl - costBrl : null;
-  const fxEffect = fxKnown && pnlBrl != null && pnlUsd != null && fx ? pnlBrl - pnlUsd * fx : null;
-  return { pnlUsd, costUsd, costBrl, pnlBrl, fxKnown, fxEffect, avgSrc };
+  // o efeito do câmbio só existe quando os dois custos (US$ e R$) são históricos
+  const fxEffect = fxKnown && !usdApprox && pnlBrl != null && pnlUsd != null && fx ? pnlBrl - pnlUsd * fx : null;
+  return { pnlUsd, costUsd, costBrl, pnlBrl, fxKnown, fxEffect, avgSrc, usdApprox };
 }
 
 // TIR (XIRR): a taxa anual que faz o valor presente de todos os aportes, retiradas e do saldo de hoje dar zero
@@ -48,19 +52,29 @@ export function xirr(cf) {
   return (lo + hi) / 2;
 }
 // retorno ponderado pelo tempo: encadeia o resultado de cada dia, tirando o efeito dos aportes e retiradas
+// retorno ponderado pelo tempo: encadeia o resultado de cada intervalo entre fotos, tirando o efeito dos aportes e retiradas
+// (aporte/retirada contado no fim do intervalo). Fator ≤ 0 = perda total ou intervalo inconsistente: entra como −100% e é sinalizado.
+// key "usd" ou "brl"; cada foto: { taken_at, cripto (US$), usd_brl, brl? (reais parados na corretora, em US$) }
 export function twr(snaps, flows, key) {
   const days = new Map();
-  for (const s of snaps) { const v = key === "usd" ? Number(s.cripto) : Number(s.cripto) * Number(s.usd_brl); if (v > 0) days.set(Math.floor(new Date(s.taken_at).getTime() / DAY), { t: new Date(s.taken_at).getTime(), v }); }
+  for (const s of snaps) {
+    const cu = Number(s.cripto) - (Number(s.brl) || 0);
+    const v = key === "usd" ? cu : cu * Number(s.usd_brl);
+    if (v > 0 || days.size) days.set(Math.floor(new Date(s.taken_at).getTime() / DAY), { t: new Date(s.taken_at).getTime(), v: isFinite(v) ? v : 0 });
+  }
   const pts = [...days.values()].sort((a, b) => a.t - b.t);
   if (pts.length < 2) return null;
-  let acc = 1, fi = 0;
+  let acc = 1, fi = 0, bad = 0;
   const fl = flows.map((x) => ({ t: new Date(x.ts).getTime(), v: Number(x[key]) })).sort((a, b) => a.t - b.t);
   while (fi < fl.length && fl[fi].t <= pts[0].t) fi++;
   for (let i = 1; i < pts.length; i++) {
     let contrib = 0;
     while (fi < fl.length && fl[fi].t <= pts[i].t) { contrib -= fl[fi].v; fi++; }
+    if (!(pts[i - 1].v > 0)) { if (pts[i].v - contrib > 0) bad++; continue; } // começou zerado: sem base para medir
     const r = (pts[i].v - contrib) / pts[i - 1].v;
-    if (isFinite(r) && r > 0) acc *= r;
+    if (!isFinite(r)) { bad++; continue; }
+    if (r <= 0) { acc = 0; bad += r < 0 ? 1 : 0; continue; }
+    acc *= r;
   }
-  return { r: acc - 1, from: pts[0].t, to: pts[pts.length - 1].t };
+  return { r: acc - 1, from: pts[0].t, to: pts[pts.length - 1].t, bad };
 }
