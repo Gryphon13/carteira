@@ -22,7 +22,7 @@ const XFER_LIVE = true;
 // baixas com data (2ª auditoria, item 01): só na simulação até o Fábio ver a comparação
 const DATED_LIVE = true;
 // regras da 3ª auditoria: só na simulação até aprovação (a simulação usa por padrão; {"rules":"v21"} força as atuais)
-const RULES_V22_LIVE = false;
+const RULES_V22_LIVE = true;
 const QUOTES = ["USDT", "FDUSD", "USDC", "BRL", "BTC", "ETH", "BNB", "BUSD", "TUSD"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
