@@ -1,4 +1,5 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
+import { xirr, twr, pnlFor, DAY_MS } from "./calc.js?v=1";
 
 // Endereço e chave pública do projeto (a chave pública é feita para ficar no navegador;
 // quem protege os dados são as regras de acesso do banco).
@@ -256,31 +257,8 @@ function cryptoRows(useFilters = false) {
   return [...map.values()].map((r) => {
     const p = livePrice(r.sym, r.priceSync);
     const st = S.settings[r.sym] || {};
-    // custo em US$ e em R$: o resultado em reais usa o dólar da época de cada compra (não o de hoje)
-    let pnlUsd = null, costUsd = null, costBrl = null;
-    if (st.avg_cost_usd && p != null) {
-      costUsd = st.avg_cost_usd * r.amount;
-      if (st.avg_cost_brl) costBrl = st.avg_cost_brl * r.amount;
-      pnlUsd = p * r.amount - costUsd;
-    } else if (st.avg_cost_brl && p != null && rate()) {
-      costBrl = st.avg_cost_brl * r.amount;
-      costUsd = costBrl / rate();
-      pnlUsd = p * r.amount - costUsd;
-    }
     const cb = S.cb[r.sym];
-    let avgSrc = st.avg_cost_usd || st.avg_cost_brl ? "manual" : null;
-    if (!avgSrc && cb && Number(cb.qty) > 0 && p != null) {
-      costUsd = (Number(cb.cost_usd) / Number(cb.qty)) * r.amount;
-      costBrl = Number(cb.cost_brl) > 0 ? (Number(cb.cost_brl) / Number(cb.qty)) * r.amount : null;
-      pnlUsd = p * r.amount - costUsd;
-      avgSrc = "binance";
-    }
-    const valueBrl = p != null && rate() ? p * r.amount * rate() : null;
-    // sem custo em R$ conhecido (preço médio manual só em US$): usa o dólar de hoje e avisa
-    const fxKnown = costBrl != null;
-    if (costBrl == null && costUsd != null && rate()) costBrl = costUsd * rate();
-    const pnlBrl = costBrl != null && valueBrl != null ? valueBrl - costBrl : null;
-    const fxEffect = fxKnown && pnlBrl != null && pnlUsd != null && rate() ? pnlBrl - pnlUsd * rate() : null;
+    const { pnlUsd, costUsd, costBrl, pnlBrl, fxKnown, fxEffect, avgSrc } = pnlFor({ amount: r.amount, p, fx: rate(), st, cb });
     return { ...r, price: p, value: p != null ? p * r.amount : null, ch: change24(r.sym), chP: changeP(r.sym), hidden: !!st.hidden, st, pnlUsd, costUsd, costBrl, pnlBrl, fxKnown, fxEffect, avgSrc, cb };
   });
 }
@@ -473,38 +451,6 @@ setInterval(() => S.user && loadQuotes(), 30_000);
 if (new URLSearchParams(location.search).has("debug")) window.__S = S; // para diagnóstico no console
 
 // ------------------------------------------------------------------ desempenho (TIR e retorno ponderado pelo tempo)
-// TIR (XIRR): a taxa anual que faz o valor presente de todos os aportes, retiradas e do saldo de hoje dar zero
-function xirr(cf) {
-  const f = cf.filter((x) => x.v && isFinite(x.v)).sort((a, b) => a.t - b.t);
-  if (f.length < 2 || !f.some((x) => x.v < 0) || !f.some((x) => x.v > 0)) return null;
-  const t0 = f[0].t, Y = 365.25 * DAY;
-  const npv = (r) => f.reduce((a, x) => a + x.v / Math.pow(1 + r, (x.t - t0) / Y), 0);
-  let lo = -0.9999, hi = 10, flo = npv(lo), fhi = npv(hi);
-  if (flo * fhi > 0) return null;
-  for (let i = 0; i < 200; i++) {
-    const mid = (lo + hi) / 2, fm = npv(mid);
-    if (Math.abs(fm) < 1e-7 || hi - lo < 1e-9) return mid;
-    if (flo * fm < 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
-  }
-  return (lo + hi) / 2;
-}
-// retorno ponderado pelo tempo: encadeia o resultado de cada dia, tirando o efeito dos aportes e retiradas
-function twr(snaps, flows, key) {
-  const days = new Map();
-  for (const s of snaps) { const v = key === "usd" ? Number(s.cripto) : Number(s.cripto) * Number(s.usd_brl); if (v > 0) days.set(Math.floor(new Date(s.taken_at).getTime() / DAY), { t: new Date(s.taken_at).getTime(), v }); }
-  const pts = [...days.values()].sort((a, b) => a.t - b.t);
-  if (pts.length < 2) return null;
-  let acc = 1, fi = 0;
-  const fl = flows.map((x) => ({ t: new Date(x.ts).getTime(), v: Number(x[key]) })).sort((a, b) => a.t - b.t);
-  while (fi < fl.length && fl[fi].t <= pts[0].t) fi++;
-  for (let i = 1; i < pts.length; i++) {
-    let contrib = 0;
-    while (fi < fl.length && fl[fi].t <= pts[i].t) { contrib -= fl[fi].v; fi++; }
-    const r = (pts[i].v - contrib) / pts[i - 1].v;
-    if (isFinite(r) && r > 0) acc *= r;
-  }
-  return { r: acc - 1, from: pts[0].t, to: pts[pts.length - 1].t };
-}
 function renderPerf() {
   const card = $("#perf-card");
   const flows = S.flows || [];
