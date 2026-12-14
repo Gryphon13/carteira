@@ -437,15 +437,20 @@ export async function cardano(input: string): Promise<Result> {
   }
   const holdings: Holding[] = [{ network: "cardano", symbol: "ADA", name: "Cardano", amount: Number(lovelace) / 1e6 }];
 
-  // Movimentações
-  const list: any[] = stake
-    ? await fetchJson(`${KOIOS}/account_txs?_stake_address=${stake}&order=block_time.desc&limit=20`)
-    : await post("/address_txs", { _addresses: [addr] });
-  const last = list.sort((a, b) => (b.block_time ?? 0) - (a.block_time ?? 0)).slice(0, 20);
+  // Movimentações: histórico completo (para conciliar com os saques das corretoras)
+  let list: any[] = [];
+  if (stake) {
+    for (let off = 0; off < 5000; off += 1000) {
+      const page: any[] = await fetchJson(`${KOIOS}/account_txs?_stake_address=${stake}&order=block_time.desc&offset=${off}&limit=1000`);
+      list.push(...page);
+      if (page.length < 1000) break;
+    }
+  } else list = await post("/address_txs", { _addresses: [addr] });
+  const last = list.sort((a, b) => (b.block_time ?? 0) - (a.block_time ?? 0)).slice(0, 600);
   const txs: Tx[] = [];
-  if (last.length) {
-    const info = await post("/tx_info", { _tx_hashes: last.map((t) => t.tx_hash), _inputs: true });
-    const isMine = (o: any) => (stake ? o.stake_addr === stake : o.payment_addr?.bech32 === addr);
+  const isMine = (o: any) => (stake ? o.stake_addr === stake : o.payment_addr?.bech32 === addr);
+  for (let i = 0; i < last.length; i += 50) {
+    const info = await post("/tx_info", { _tx_hashes: last.slice(i, i + 50).map((t) => t.tx_hash), _inputs: true });
     for (const t of info) {
       const out = (t.outputs || []).filter(isMine).reduce((s: number, o: any) => s + Number(o.value), 0);
       const inn = (t.inputs || []).filter(isMine).reduce((s: number, o: any) => s + Number(o.value), 0);

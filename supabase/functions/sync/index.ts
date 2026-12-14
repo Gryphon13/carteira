@@ -70,6 +70,18 @@ async function cgPrices(syms: string[]) {
 }
 
 async function syncUser(userId: string, onlyWallet?: string) {
+  const t0 = Date.now();
+  try {
+    const r = await syncUserInner(userId, onlyWallet);
+    await admin.from("sync_runs").insert({ user_id: userId, fn: "sync", ms: Date.now() - t0, ok: !r.carteiras.some((c: any) => c.ok === false),
+      summary: { carteiras: r.carteiras.map((c: any) => ({ c: c.carteira, ok: c.ok !== false, e: c.erro ?? c.aviso ?? undefined })), total_usd: r.total_usd, so: onlyWallet ?? undefined } });
+    return r;
+  } catch (e) {
+    await admin.from("sync_runs").insert({ user_id: userId, fn: "sync", ms: Date.now() - t0, ok: false, summary: { erro: String((e as Error).message || e) } });
+    throw e;
+  }
+}
+async function syncUserInner(userId: string, onlyWallet?: string) {
   let q = admin.from("wallets").select("*").eq("user_id", userId).eq("active", true);
   if (onlyWallet) q = q.eq("id", onlyWallet);
   const { data: wallets, error } = await q;
@@ -125,11 +137,9 @@ async function syncUser(userId: string, onlyWallet?: string) {
       };
     });
     if (r.meta) await admin.from("wallets").update({ meta: r.meta }).eq("id", w.id);
-    await admin.from("holdings").delete().eq("wallet_id", w.id);
-    if (rows.length) {
-      const { error: e1 } = await admin.from("holdings").insert(rows);
-      if (e1) throw e1;
-    }
+    // apaga e grava o saldo da carteira na mesma transação: se der erro, fica o saldo anterior
+    const { error: e1 } = await admin.rpc("replace_holdings", { p_wallet: w.id, p_rows: rows });
+    if (e1) { report.push({ carteira: w.label, ok: false, erro: `saldo: ${e1.message}`, ms }); continue; }
     const txs = (r.txs as any[]).map((t) => ({ ...t, user_id: userId, wallet_id: w.id, source: w.label }));
     for (let i = 0; i < txs.length; i += 500) {
       const { error: e2 } = await admin.from("transactions").upsert(txs.slice(i, i + 500), {

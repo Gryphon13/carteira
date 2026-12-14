@@ -18,6 +18,8 @@ const BINANCE = "https://api.binance.com";
 const DAY = 86_400_000;
 const START = Date.UTC(2019, 0, 1); // até onde voltar no tempo
 const STABLE = new Set(["USDT", "USDC", "FDUSD", "BUSD", "DAI", "TUSD", "USDP", "USD1", "USDE", "PYUSD"]);
+// variantes de dólar digital (USDC.e de pontes, USDT0 etc.) contam como dólar: custo = valor em US$
+const isStab = (a: string) => STABLE.has(a) || /^[A-Z]*USDC(E)?$|^[A-Z]*USDT0?$|^USDC\.E$/.test(String(a || "").toUpperCase());
 const QUOTES = ["USDT", "FDUSD", "USDC", "BRL", "BTC", "ETH", "BNB", "BUSD", "TUSD"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -75,7 +77,7 @@ async function close(sym: string, ts: number): Promise<number | null> {
   return v;
 }
 async function usdAt(asset: string, ts: number): Promise<number | null> {
-  if (STABLE.has(asset)) return 1;
+  if (isStab(asset)) return 1;
   if (asset === "BRL") {
     const r = await close("USDTBRL", ts);
     return r ? 1 / r : null;
@@ -101,12 +103,66 @@ async function saveTrades(userId: string, rows: any[]) {
   }
 }
 
-async function run(userId: string) {
+// ---------------------------------------------------------------- transferências entre contas próprias
+const XFER_LIVE = false;
+const ALIAS: Record<string, string> = { BTCB: "BTC", WETH: "ETH", WBTC: "BTC" };
+const norm = (x: string) => ALIAS[String(x || "").toUpperCase()] || String(x || "").toUpperCase();
+export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: any[]) {
+  const T = (r: any) => new Date(r.ts).getTime();
+  const H = 3600_000;
+  // saques/depósitos da API que já estão no extrato (CSV) não contam duas vezes
+  const csvX = moves.filter((m) => /^csv-(in|out)-/.test(m.tx_hash || ""));
+  const apiKeep = apiMoves.filter((a) => !csvX.some((c) => c.direction === a.direction && norm(c.symbol) === norm(a.symbol) &&
+    Math.abs(Number(c.amount) - Number(a.amount)) <= Math.max(1e-9, Number(a.amount) * 0.002) && Math.abs(T(c) - T(a)) < 2 * H));
+  type X = { r: any; venue: string; dir: string; sym: string; amt: number; t: number };
+  const ex: X[] = [
+    ...csvX.map((r) => ({ r, venue: "binance", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })),
+    ...apiKeep.map((r) => ({ r, venue: "binance", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })),
+    ...cdc.filter((r) => r.symbol !== "BRL" && ((r.direction === "in" && /Deposit/i.test(r.counterparty || "")) || (r.direction === "out" && /Withdraw/i.test(r.counterparty || ""))))
+      .map((r) => ({ r, venue: "cryptocom", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })),
+  ].filter((x) => x.amt > 0);
+  const wl = wtx.map((r) => ({ r, dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })).filter((x) => x.amt > 0);
+  const used = new Set<any>();
+  const map = new Map<any, { kind: "toWallet" | "fromWallet" | "x2x" | "skip"; recv: number }>();
+  const stats = { para_carteira: 0, da_carteira: 0, entre_corretoras: 0 };
+  // o valor que chega pode ser menor (taxa), nunca maior; até 10% de taxa
+  const fits = (sent: number, got: number) => got <= sent * 1.0005 + 1e-9 && got >= sent * 0.9;
+  const best = <C extends { t: number; r: any }>(c: C[], t0: number) => c.sort((a, b) => Math.abs(a.t - t0) - Math.abs(b.t - t0))[0];
+  for (const o of ex.filter((x) => x.dir === "out")) {
+    // corretora → outra corretora
+    const e2 = best(ex.filter((x) => x.dir === "in" && x.venue !== o.venue && !used.has(x.r) && x.sym === o.sym && fits(o.amt, x.amt) && x.t >= o.t - H && x.t <= o.t + 24 * H), o.t);
+    if (e2) { used.add(e2.r); map.set(o.r, { kind: "x2x", recv: e2.amt }); map.set(e2.r, { kind: "skip", recv: e2.amt }); stats.entre_corretoras++; continue; }
+    // corretora → carteira própria
+    const w = best(wl.filter((x) => x.dir === "in" && !used.has(x.r) && x.sym === o.sym && fits(o.amt, x.amt) && x.t >= o.t - H && x.t <= o.t + 24 * H), o.t);
+    if (w) { used.add(w.r); map.set(o.r, { kind: "toWallet", recv: w.amt }); stats.para_carteira++; }
+  }
+  for (const i of ex.filter((x) => x.dir === "in" && !map.has(x.r))) {
+    // carteira própria → corretora
+    const w = best(wl.filter((x) => x.dir === "out" && !used.has(x.r) && x.sym === i.sym && fits(x.amt, i.amt) && x.t >= i.t - 24 * H && x.t <= i.t + H), i.t);
+    if (w) { used.add(w.r); map.set(i.r, { kind: "fromWallet", recv: i.amt }); stats.da_carteira++; }
+  }
+  return { map, apiKeep, stats };
+}
+
+async function run(userId: string, opts: { dry?: boolean; trace?: string } = {}) {
+  const t0 = Date.now();
+  try {
+    const r = await runInner(userId, opts);
+    if (!opts.dry) await admin.from("sync_runs").insert({ user_id: userId, fn: "historico", ms: Date.now() - t0, ok: true,
+      summary: { spot: r.spot, convert: r.convert, compras_com_reais: r.compras_com_reais, completo: r.completo, transferencias: r.transferencias, alienacoes: r.alienacoes, sem_registro: r.saiu_das_carteiras_sem_registro } });
+    return r;
+  } catch (e) {
+    if (!opts.dry) await admin.from("sync_runs").insert({ user_id: userId, fn: "historico", ms: Date.now() - t0, ok: false, summary: { erro: String((e as Error).message || e) } });
+    throw e;
+  }
+}
+async function runInner(userId: string, opts: { dry?: boolean; trace?: string } = {}) {
   const t0 = Date.now();
   const left = () => 110_000 - (Date.now() - t0);
   const state = await getState(userId);
   const rep: any = { spot: { pares: 0, novas: 0 }, convert: { novas: 0 }, compras_com_reais: { novas: 0 }, completo: true };
 
+  if (!opts.dry) {
   // ---------- 1) Spot: todos os pares dos ativos que você tem ou já teve
   const tick = await fetchJson(`${BINANCE}/api/v3/ticker/price`);
   const exists = new Set((tick as any[]).map((t) => t.symbol));
@@ -179,6 +235,7 @@ async function run(userId: string) {
     else { oldest = Math.min(oldest, s); await setState(userId, "win:oldest", oldest); }
   }
   rep.historico_ate = new Date(Math.max(oldest, START)).toISOString().slice(0, 10);
+  }
 
   // ---------- 3) Preço médio (custo médio ponderado) e movimentações
   const trades: any[] = [];
@@ -191,13 +248,13 @@ async function run(userId: string) {
   const pos = new Map<string, Pos>();
   const P = (a: string) => pos.get(a) || (pos.set(a, { qty: 0, usd: 0, brl: 0, n: 0, first: null, last: null }), pos.get(a)!);
   const add = (a: string, q: number, usd: number, brl: number, ts: string) => {
-    if (STABLE.has(a) || a === "BRL" || !(q > 0)) return;
+    if (isStab(a) || a === "BRL" || !(q > 0)) return;
     const p = P(a);
     p.qty += q; p.usd += usd; p.brl += brl; p.n++;
     p.first ??= ts; p.last = ts;
   };
   const sub = (a: string, q: number, ts: string) => {
-    if (STABLE.has(a) || a === "BRL" || !(q > 0)) return;
+    if (isStab(a) || a === "BRL" || !(q > 0)) return;
     const p = P(a);
     if (p.qty > 0) {
       const f = Math.min(q, p.qty) / p.qty;
@@ -205,13 +262,21 @@ async function run(userId: string) {
     }
     p.n++; p.last = ts;
   };
+  // taxa de transferência entre contas próprias: a quantidade diminui, o custo total fica
+  const fee = (a: string, q: number, ts: string) => {
+    if (isStab(a) || a === "BRL" || !(q > 0)) return;
+    const p = P(a);
+    p.qty = Math.max(0, p.qty - q); p.n++; p.last = ts;
+  };
+  // quanto de cada moeda saiu das corretoras para carteiras próprias (continua no seu custo)
+  const outside = new Map<string, number>();
   // troca de nome do token (redenominação / migração): o custo passa do antigo para o novo
   const rename = (from: string, fromQty: number, to: string, toQty: number, ts: string) => {
     const p = P(from);
     const f = p.qty > 0 ? Math.min(fromQty, p.qty) / p.qty : 0;
     const usd = p.usd * f, brl = p.brl * f;
     p.usd -= usd; p.brl -= brl; p.qty -= Math.min(fromQty, p.qty); p.n++; p.last = ts;
-    if (STABLE.has(to) || !(toQty > 0)) return;
+    if (isStab(to) || !(toQty > 0)) return;
     const q = P(to);
     q.qty += toQty; q.usd += usd; q.brl += brl; q.n++; q.first ??= ts; q.last = ts;
   };
@@ -227,11 +292,30 @@ async function run(userId: string) {
   // Crypto.com (extrato do app): compras, vendas, recompensas e transferências, com o valor em US$ da data
   const cdc: any[] = [];
   for (let from = 0; ; from += 1000) {
-    const { data } = await admin.from("transactions").select("ts,direction,symbol,amount,quote_asset,quote_amount,tx_hash")
+    const { data } = await admin.from("transactions").select("ts,direction,symbol,amount,quote_asset,quote_amount,tx_hash,counterparty")
       .eq("user_id", userId).eq("network", "cryptocom").order("ts").range(from, from + 999);
     cdc.push(...(data ?? []));
     if (!data || data.length < 1000) break;
   }
+  // ---------- transferências entre contas próprias (corretora ↔ carteira, corretora ↔ corretora)
+  // não são compra nem venda: o custo continua o mesmo, só a taxa da rede diminui a quantidade
+  const apiMoves: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data } = await admin.from("transactions").select("ts,direction,symbol,amount,tx_hash,counterparty")
+      .eq("user_id", userId).eq("network", "binance").in("direction", ["in", "out"]).not("tx_hash", "like", "csv-%").order("ts").range(from, from + 999);
+    apiMoves.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  const wtx: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data } = await admin.from("transactions").select("ts,direction,symbol,amount,network,wallet_id,tx_hash")
+      .eq("user_id", userId).in("direction", ["in", "out"]).not("network", "in", "(binance,cryptocom)").order("ts").range(from, from + 999);
+    wtx.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
+  // XFER_LIVE: liga a regra nova no cálculo gravado (até lá, só na simulação)
+  const xfer = opts.dry || XFER_LIVE ? buildTransfers(moves, apiMoves, cdc, wtx) : { map: new Map(), apiKeep: [] as any[], stats: null };
+  rep.transferencias = xfer.stats;
   // "Asset Recovery" (sai o token antigo) + "Token Swap - Distribution" (entra o novo) em até 4 dias = troca de nome
   const used = new Set<any>();
   const renameEv: any[] = [];
@@ -248,10 +332,11 @@ async function run(userId: string) {
     ...moves.filter((m) => !used.has(m) && !m.tx_hash.startsWith("csv-fut")).map((m) => ({ ts: m.ts, kind: "move" as const, x: m })),
     ...renameEv.map((r) => ({ ts: r.ts, kind: "rename" as const, x: r })),
     ...cdc.map((m) => ({ ts: m.ts, kind: "cdc" as const, x: m })),
+    ...xfer.apiKeep.map((m: any) => ({ ts: m.ts, kind: "move" as const, x: m })),
   ].sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime());
   // ganho de capital: cada alienação (venda ou troca por outra cripto) com o custo médio da época
   const gains: any[] = [];
-  const isCashQ = (q: string) => STABLE.has(q) || q === "BRL" || q === "USD";
+  const isCashQ = (q: string) => isStab(q) || q === "BRL" || q === "USD";
   const realize = (sym: string, q: number, procBrl: number, ts: string, venue: string, kind: string, counter: string | null) => {
     if (isCashQ(sym) || !(q > 0)) return;
     const p = pos.get(sym);
@@ -266,16 +351,50 @@ async function run(userId: string) {
     for (const [symbol, p] of pos) if (p.qty > 1e-12) yearRows.push({ user_id: userId, year: y, symbol, qty: p.qty, cost_usd: p.usd, cost_brl: p.brl });
   };
   const txRows: any[] = [];
+  // rastro de um ativo (só na simulação): como a quantidade e o preço médio mudaram em cada evento
+  const trace: any[] = [];
+  let curEv: any = null, lastQ = -1, lastU = -1;
+  const traceOn = opts.trace ? () => {
+    const p = pos.get(opts.trace!);
+    if (!p || !curEv) return;
+    if (Math.abs(p.qty - lastQ) > 1e-9 || Math.abs(p.usd - lastU) > 1e-6) {
+      const x = curEv.x;
+      trace.push({ ts: String(curEv.ts).slice(0, 10), ev: curEv.kind === "trade" ? `${x.is_buy ? "compra" : "venda"} ${x.base}/${x.quote} ${x.kind}` : `${curEv.kind} ${x.direction ?? ""} ${x.symbol ?? ""} ${x.amount ?? ""} ${xfer.map.get(x)?.kind ?? ""}`.trim(),
+        qtd: +p.qty.toFixed(4), pm_usd: p.qty > 0 ? +(p.usd / p.qty).toFixed(4) : null });
+      lastQ = p.qty; lastU = p.usd;
+    }
+  } : null;
   for (const ev of events) {
     const ts = new Date(ev.ts).getTime();
     const y = new Date(ts - BRT).getUTCFullYear();
     if (curYear == null) curYear = y;
     while (y > curYear) { snap(curYear); curYear++; }
+    if (opts.trace && traceOn) { traceOn(); }
+    curEv = ev;
+    if (ev.kind === "move" || ev.kind === "cdc") {
+      const tr = xfer.map.get(ev.x);
+      if (tr) {
+        const m = ev.x, a = Number(m.amount);
+        if (tr.kind === "skip") continue; // ponta de chegada de uma transferência entre corretoras
+        if (tr.kind === "x2x" || tr.kind === "toWallet") {
+          fee(m.symbol, a - tr.recv, m.ts);
+          if (tr.kind === "toWallet") outside.set(m.symbol, (outside.get(m.symbol) || 0) + tr.recv);
+          continue;
+        }
+        if (tr.kind === "fromWallet") {
+          const back = Math.min(a, outside.get(m.symbol) || 0);
+          outside.set(m.symbol, (outside.get(m.symbol) || 0) - back);
+          const rest = a - back; // o que veio de fora do que a corretora registrou: entra pelo preço do dia
+          if (rest > 1e-12) { const px = await usdAt(m.symbol, ts); if (px) add(m.symbol, rest, rest * px, rest * px * (await brlPerUsd(ts)), m.ts); }
+          continue;
+        }
+      }
+    }
     if (ev.kind === "rename") { rename(ev.x.from, ev.x.fromQty, ev.x.to, ev.x.toQty, ev.ts); continue; }
     if (ev.kind === "cdc") {
       const m = ev.x, a = Number(m.amount), q = m.quote_asset || null, qa = Number(m.quote_amount || 0);
       const fx = await brlPerUsd(ts);
-      const usdOfQuote = async () => !q || !qa ? null : q === "USD" || STABLE.has(q) ? qa : q === "BRL" ? qa / fx : ((await usdAt(q, ts)) ?? 0) * qa || null;
+      const usdOfQuote = async () => !q || !qa ? null : q === "USD" || isStab(q) ? qa : q === "BRL" ? qa / fx : ((await usdAt(q, ts)) ?? 0) * qa || null;
       if (m.direction === "buy") {
         let usd = await usdOfQuote();
         if (usd == null) { const px = await usdAt(m.symbol, ts); usd = px ? px * a : 0; }
@@ -307,7 +426,7 @@ async function run(userId: string) {
     const t = ev.x;
     const bq = Number(t.base_qty), qq = Number(t.quote_qty);
     let usd: number | null = null;
-    if (STABLE.has(t.quote)) usd = qq;
+    if (isStab(t.quote)) usd = qq;
     else if (t.quote === "BRL") usd = qq / (await brlPerUsd(ts));
     else { const px = await usdAt(t.quote, ts); if (px) usd = qq * px; }
     if (usd == null) { const px = await usdAt(t.base, ts); usd = px ? bq * px : 0; }
@@ -337,24 +456,53 @@ async function run(userId: string) {
       url: null,
     });
   }
+  if (traceOn) traceOn();
+  // o que foi para carteiras próprias e não está mais nelas saiu por algum caminho sem registro
+  // (troca em DEX, gás, ponte...): sai do custo agora, para a quantidade bater com o saldo real
+  const { data: hold } = await admin.from("holdings").select("symbol,amount,network").eq("user_id", userId);
+  const bal = new Map<string, number>(), walBal = new Map<string, number>();
+  for (const h of hold ?? []) {
+    const k = norm(h.symbol), a = Number(h.amount || 0);
+    bal.set(k, (bal.get(k) || 0) + a);
+    if (!/^binance|^cryptocom/.test(h.network || "")) walBal.set(k, (walBal.get(k) || 0) + a);
+  }
+  const semRegistro: any[] = [];
+  for (const [sym, q] of outside) {
+    const excess = q - (walBal.get(norm(sym)) || 0);
+    if (excess > 1e-9) { sub(sym, excess, new Date().toISOString()); semRegistro.push({ ativo: sym, qtd: +excess.toFixed(6) }); }
+  }
+  if (semRegistro.length) rep.saiu_das_carteiras_sem_registro = semRegistro;
   // liga as movimentações à carteira Binance (se existir)
   const { data: bw } = await admin.from("wallets").select("id,label").eq("user_id", userId).eq("kind", "binance").limit(1).maybeSingle();
   for (const r of txRows) { r.wallet_id = bw?.id ?? null; r.source = bw?.label ?? "Binance"; }
-  for (let i = 0; i < txRows.length; i += 500) {
-    await admin.from("transactions").upsert(txRows.slice(i, i + 500), { onConflict: "user_id,network,tx_hash,symbol,direction", ignoreDuplicates: true });
-  }
   const cb = [...pos.entries()].filter(([, p]) => p.qty > 1e-12 && p.usd > 0).map(([symbol, p]) => ({
     user_id: userId, symbol, qty: p.qty, cost_usd: p.usd, cost_brl: p.brl, n_ops: p.n, first_ts: p.first, last_ts: p.last, updated_at: new Date().toISOString(),
   }));
-  await admin.from("cost_basis").delete().eq("user_id", userId);
-  if (cb.length) await admin.from("cost_basis").insert(cb);
-  // fotos de fim de ano (o ano atual fica com a posição de agora) e ganhos realizados
   const nowY = new Date(Date.now() - BRT).getUTCFullYear();
   if (curYear != null) while (curYear <= nowY) { snap(curYear); curYear++; }
-  await admin.from("cost_basis_year").delete().eq("user_id", userId);
-  for (let i = 0; i < yearRows.length; i += 500) await admin.from("cost_basis_year").insert(yearRows.slice(i, i + 500));
-  await admin.from("realized_gains").delete().eq("user_id", userId);
-  for (let i = 0; i < gains.length; i += 500) await admin.from("realized_gains").insert(gains.slice(i, i + 500));
+  // cobertura: quanto do saldo de hoje tem custo conhecido
+  rep.cobertura = cb.filter((c) => (bal.get(c.symbol) || 0) > 0).map((c) => ({ ativo: c.symbol, com_custo: +c.qty.toFixed(6), saldo: +(bal.get(c.symbol) || 0).toFixed(6), pct: Math.round(1000 * c.qty / (bal.get(c.symbol) || 1)) / 10 }))
+    .sort((a, b) => a.pct - b.pct).slice(0, 40);
+  if (opts.dry) {
+    const { data: old } = await admin.from("cost_basis").select("symbol,qty,cost_usd,cost_brl").eq("user_id", userId);
+    const om = new Map((old ?? []).map((o) => [o.symbol, o]));
+    rep.comparar = cb.filter((c) => (bal.get(c.symbol) || 0) > 0 || om.has(c.symbol)).map((c) => {
+      const o: any = om.get(c.symbol);
+      return { ativo: c.symbol, saldo: bal.get(c.symbol) || 0,
+        antes: o ? { qtd: +Number(o.qty).toFixed(4), pm_usd: +(o.cost_usd / o.qty).toPrecision(6), pm_brl: +(o.cost_brl / o.qty).toPrecision(6) } : null,
+        depois: { qtd: +c.qty.toFixed(4), pm_usd: +(c.cost_usd / c.qty).toPrecision(6), pm_brl: +(c.cost_brl / c.qty).toPrecision(6) } };
+    });
+    if (opts.trace) { rep.rastro = trace; rep.fora_das_corretoras = Object.fromEntries(outside); }
+    rep.ms = Date.now() - t0;
+    return rep;
+  }
+  for (let i = 0; i < txRows.length; i += 500) {
+    await admin.from("transactions").upsert(txRows.slice(i, i + 500), { onConflict: "user_id,network,tx_hash,symbol,direction", ignoreDuplicates: true });
+  }
+  // preço médio, fotos de fim de ano e ganhos realizados trocados numa só transação
+  const strip = (rows: any[]) => rows.map(({ user_id, ...r }) => r);
+  const { error: eRep } = await admin.rpc("replace_cost_tables", { p_user: userId, p_cb: strip(cb), p_years: strip(yearRows), p_gains: strip(gains) });
+  if (eRep) throw new Error(`gravar preço médio: ${eRep.message}`);
   rep.alienacoes = gains.length;
   rep.operacoes = trades?.length ?? 0;
   rep.ativos_com_preco_medio = cb.length;
@@ -366,6 +514,9 @@ Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const cronSecret = req.headers.get("x-cron-secret");
+    const body = await req.json().catch(() => ({}));
+    const dry = body?.dry === true; // simulação: calcula e compara, sem gravar nada
+    const trace = dry && typeof body?.trace === "string" ? body.trace.toUpperCase() : undefined;
     if (cronSecret) {
       const { data } = await admin.from("app_config").select("value").eq("key", "cron_secret").single();
       if (!data || data.value !== cronSecret) return json({ erro: "não autorizado" }, 401);
@@ -376,7 +527,7 @@ Deno.serve(async (req) => {
       for (const u of users?.users ?? []) {
         if (!u.email || !emails.has(u.email.toLowerCase())) continue;
         const { data: w } = await admin.from("wallets").select("id").eq("user_id", u.id).eq("kind", "binance").eq("active", true).limit(1);
-        if (w?.length) out.push(await run(u.id));
+        if (w?.length) out.push(await run(u.id, { dry, trace }));
       }
       return json({ ok: true, resultado: out });
     }
@@ -385,7 +536,7 @@ Deno.serve(async (req) => {
     if (error || !u?.user) return json({ erro: "faça login" }, 401);
     const { data: ok } = await admin.from("allowed_users").select("email").ilike("email", u.user.email || "-").maybeSingle();
     if (!ok) return json({ erro: "usuário sem permissão" }, 403);
-    return json({ ok: true, ...(await run(u.user.id)) });
+    return json({ ok: true, ...(await run(u.user.id, { dry, trace })) });
   } catch (e) {
     return json({ erro: String((e as Error).message || e) }, 500);
   }
