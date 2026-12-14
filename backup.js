@@ -1,0 +1,58 @@
+// Backup: o que entra, em que ordem, e a cifra. Funciona igual no navegador e no Node (testes).
+// A senha é digitada só no aparelho de quem abre o arquivo; nada daqui sai pela rede.
+
+// tabela → colunas da chave primária (a leitura é ordenada por elas para nenhuma linha repetir ou sumir entre páginas)
+export const BK_TABLES = {
+  wallets: ["id"], holdings: ["id"], transactions: ["id"], binance_trades: ["user_id", "id"],
+  cost_basis: ["user_id", "symbol"], cost_basis_year: ["user_id", "year", "symbol"], realized_gains: ["id"],
+  futures_income: ["user_id", "id"], snapshots: ["id"], manual_assets: ["id"], manual_ops: ["id"],
+  asset_settings: ["user_id", "symbol"], token_flags: ["user_id", "network", "contract"], user_prefs: ["user_id"],
+  sell_targets: ["id"], perf_flows: ["id"], sync_runs: ["id"],
+};
+export const BK_ITER = 310000;
+
+const enc = new TextEncoder();
+const b64 = (u) => { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+// impressão digital de uma tabela: SHA-256 do JSON das linhas na ordem da chave
+export async function tableHash(rows) {
+  return hex(await crypto.subtle.digest("SHA-256", enc.encode(JSON.stringify(rows))));
+}
+// monta o objeto do backup com o manifesto (quantidade e impressão digital de cada tabela)
+export async function buildBackup(tables, when = new Date()) {
+  const manifesto = {};
+  for (const [t, rows] of Object.entries(tables)) manifesto[t] = { linhas: rows.length, sha256: await tableHash(rows) };
+  return { app: "carteira", versao: 2, gerado_em: when.toISOString(), manifesto, tabelas: tables };
+}
+async function keyFrom(pass, salt, usage) {
+  const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: BK_ITER, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, [usage]);
+}
+// cifra (AES-256-GCM, chave por PBKDF2-SHA256) — devolve o texto do arquivo
+export async function encryptBackup(obj, pass) {
+  const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyFrom(pass, salt, "encrypt"), enc.encode(JSON.stringify(obj))));
+  return JSON.stringify({ app: "carteira", cifrado: "AES-256-GCM/PBKDF2-SHA256", iteracoes: BK_ITER, salt: b64(salt), iv: b64(iv), dados: b64(ct) });
+}
+// abre um arquivo de backup (cifrado ou não) e confere cada tabela contra o manifesto
+export async function openBackup(text, pass) {
+  let obj = JSON.parse(text);
+  if (obj.cifrado) {
+    if (!pass) throw new Error("este backup tem senha");
+    let plain;
+    try {
+      plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(obj.iv) }, await keyFrom(pass, unb64(obj.salt), "decrypt"), unb64(obj.dados));
+    } catch { throw new Error("senha errada ou arquivo alterado"); }
+    obj = JSON.parse(new TextDecoder().decode(plain));
+  }
+  if (obj.app !== "carteira" || !obj.tabelas) throw new Error("não é um backup da Carteira");
+  const conferencia = [];
+  for (const [t, rows] of Object.entries(obj.tabelas)) {
+    const m = obj.manifesto?.[t];
+    const h = await tableHash(rows);
+    conferencia.push({ tabela: t, linhas: rows.length, ok: m ? m.linhas === rows.length && m.sha256 === h : null });
+  }
+  return { backup: obj, conferencia };
+}

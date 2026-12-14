@@ -454,3 +454,5 @@ label.inline select { width: auto; }
 .tgt-diary { margin-top: 4px; padding: 6px 8px; border-left: 3px solid var(--accent, #f5a524); background: rgba(127,127,127,.06); border-radius: 4px; }
 .tgt-rev { margin-top: 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .sim-real td { background: rgba(245,165,36,.08); }
+.bk-check { margin-top: 10px; }
+.bk-check summary { cursor: pointer; font-size: 14px; }

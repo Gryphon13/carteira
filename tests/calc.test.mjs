@@ -104,3 +104,80 @@ test("06: variantes de dólar digital", () => {
   for (const s of ["USDT", "ARBUSDCE", "MATICUSDCE", "USDC.e", "USDT0"]) assert.ok(isStab(s), s);
   for (const s of ["BTC", "ETH", "DOT", "USUAL"]) assert.ok(!isStab(s), s);
 });
+
+// ---------------- casos da 2ª auditoria
+import { unmatchedWalletOuts } from "../supabase/functions/historico/transfers.ts";
+import { isStab as isStabShared } from "../regras.js";
+import { buildBackup, encryptBackup, openBackup } from "../backup.js";
+
+test("2ª/03: carteira idêntica 1 min depois ganha de outra corretora 20 h depois", () => {
+  const T0 = Date.UTC(2024, 0, 1);
+  const o = { ts: new Date(T0).toISOString(), direction: "out", symbol: "DOT", amount: "100", tx_hash: "csv-out-1" };
+  const w = { ts: new Date(T0 + 60e3).toISOString(), direction: "in", symbol: "DOT", amount: "100", wallet_id: "w1" };
+  const c = { ts: new Date(T0 + 20 * H).toISOString(), direction: "in", symbol: "DOT", amount: "91", counterparty: "Crypto.com: DOT Deposit" };
+  const x = buildTransfers([o], [], [c], [w]);
+  assert.equal(x.map.get(o).kind, "toWallet");
+  assert.equal(x.map.has(c), false);
+});
+
+test("2ª/04: uma linha do extrato cobre só UMA linha da API", () => {
+  const csv = { ts: "2026-01-01T00:00:00Z", direction: "out", symbol: "DOT", amount: "100", tx_hash: "csv-out-1" };
+  const a1 = { ts: "2026-01-01T00:00:10Z", direction: "out", symbol: "DOT", amount: "100", tx_hash: "0xa" };
+  const a2 = { ts: "2026-01-01T00:00:11Z", direction: "out", symbol: "DOT", amount: "100", tx_hash: "0xb" };
+  assert.equal(buildTransfers([csv], [a1, a2], [], []).apiKeep.length, 1);
+});
+
+test("2ª/03: candidato quase tão bom fica marcado como ambíguo", () => {
+  const o = { ts: "2021-05-03T10:00:00Z", direction: "out", symbol: "LTC", amount: "1.4316", tx_hash: "csv-out-2" };
+  const w1 = { ts: "2021-05-03T10:10:00Z", direction: "in", symbol: "LTC", amount: "1.4302", wallet_id: "a" };
+  const w2 = { ts: "2021-05-03T10:20:00Z", direction: "in", symbol: "LTC", amount: "1.4301", wallet_id: "b" };
+  const x = buildTransfers([o], [], [], [w1, w2]);
+  assert.equal(x.stats.ambiguas, 1);
+});
+
+test("2ª/01: saída que volta depois não é baixa; só a sobra conta, na data da saída", () => {
+  const w = [
+    { ts: "2023-03-14T19:20:00Z", direction: "out", symbol: "ADA", amount: "1765" },
+    { ts: "2023-04-20T19:52:00Z", direction: "out", symbol: "ADA", amount: "1203" },
+    { ts: "2023-08-10T13:47:00Z", direction: "in", symbol: "ADA", amount: "1383" },
+    { ts: "2021-11-22T03:14:00Z", direction: "out", symbol: "DOT", amount: "47", counterparty: "13UVJyLnbVp77Z2t6xyz" },
+  ];
+  const r = unmatchedWalletOuts(w, new Set());
+  assert.deepEqual(r.map((x) => [x.ts, x.amount]), [["2023-03-14T19:20:00Z", 382], ["2023-04-20T19:52:00Z", 1203]]);
+});
+
+test("2ª/08: perda total no TWR vira −100% (aporte no fim do intervalo)", () => {
+  const t0 = Date.UTC(2026, 0, 1);
+  const snaps = [{ taken_at: new Date(t0).toISOString(), cripto: 100, usd_brl: 5 }, { taken_at: new Date(t0 + D).toISOString(), cripto: 100, usd_brl: 5 }];
+  const r = twr(snaps, [{ ts: new Date(t0 + D).toISOString(), usd: -100, brl: -500 }], "usd");
+  near(r.r, -1);
+});
+
+test("2ª/09: reais parados na corretora ficam fora do TWR", () => {
+  const t0 = Date.UTC(2026, 0, 1);
+  const snaps = [{ taken_at: new Date(t0).toISOString(), cripto: 110, brl: 10, usd_brl: 5 }, { taken_at: new Date(t0 + D).toISOString(), cripto: 120, brl: 10, usd_brl: 5 }];
+  near(twr(snaps, [], "usd").r, 0.1);
+});
+
+test("2ª/08: preço médio manual só em R$ → US$ aproximado e sem efeito câmbio", () => {
+  const r = pnlFor({ amount: 1, p: 100, fx: 6, st: { avg_cost_brl: 500 } });
+  near(r.pnlUsd, 100 - 500 / 6);
+  assert.equal(r.usdApprox, true);
+  assert.equal(r.fxEffect, null);
+});
+
+test("2ª/06: regra de dólar digital é a mesma no app e no servidor", () => {
+  for (const s of ["USDC.e", "USDT0", "ARBUSDCE", "USDCE", "usdc.e"]) { assert.ok(isStabShared(s), s); assert.ok(isStab(s), s); }
+});
+
+test("2ª/07: backup cifrado abre, confere e detecta senha errada e alteração", async () => {
+  const obj = await buildBackup({ wallets: [{ id: "1", label: "Teste" }], holdings: [{ id: 1, symbol: "BTC", amount: 0.5 }] }, new Date("2026-01-01"));
+  const text = await encryptBackup(obj, "senha-de-teste");
+  const ok = await openBackup(text, "senha-de-teste");
+  assert.ok(ok.conferencia.every((c) => c.ok === true));
+  assert.deepEqual(ok.backup.tabelas, obj.tabelas);
+  await assert.rejects(openBackup(text, "errada"), /senha errada/);
+  const plain = JSON.parse(JSON.stringify(obj)); plain.tabelas.holdings[0].amount = 5;
+  const bad = await openBackup(JSON.stringify(plain));
+  assert.equal(bad.conferencia.find((c) => c.tabela === "holdings").ok, false);
+});

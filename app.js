@@ -1,6 +1,7 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
 import { xirr, twr, pnlFor, DAY_MS } from "./calc.js?v=2";
 import { isStab } from "./regras.js?v=1";
+import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=1";
 
 // Endereço e chave pública do projeto (a chave pública é feita para ficar no navegador;
 // quem protege os dados são as regras de acesso do banco).
@@ -2598,65 +2599,85 @@ function renderWalletForm() {
     : "";
 }
 // ------------------------------------------------------------------ backup (arquivo no seu aparelho)
-const BK_TABLES = ["wallets", "holdings", "transactions", "binance_trades", "cost_basis", "cost_basis_year", "realized_gains", "futures_income",
-  "snapshots", "manual_assets", "manual_ops", "asset_settings", "token_flags", "user_prefs", "sell_targets"];
 const bkLast = () => { try { return Number(localStorage.getItem("bkLast") || 0); } catch { return 0; } };
 function renderBackupBox() {
   const last = bkLast(), days = last ? Math.floor((Date.now() - last) / DAY) : null;
   $("#bk-last").innerHTML = last ? `último: ${new Date(last).toLocaleDateString("pt-BR")}${days > 30 ? ' <span class="badge warn">faz mais de 30 dias</span>' : ""}` : '<span class="badge warn">nenhum ainda</span>';
   $("#backup-box").innerHTML = `
-    <p class="muted small">Baixa num arquivo tudo o que o app guarda: carteiras, saldos, movimentações, histórico da Binance, preços médios, metas e fotos diárias. As chaves da Binance e do Resend <b>não</b> vão no arquivo (ficam só no Supabase). Os endereços das carteiras vão: por isso dá para proteger com senha.</p>
+    <p class="muted small">Baixa num arquivo tudo o que o app guarda (${Object.keys(BK_TABLES).length} tabelas): carteiras, saldos, movimentações, histórico da Binance, preços médios, fluxos de rentabilidade, metas, fotos diárias e o registro de atualizações. Cada tabela vai com a quantidade de linhas e uma impressão digital (SHA-256) para conferir depois. As chaves da Binance e do Resend <b>não</b> vão no arquivo. Os endereços das carteiras vão: por isso dá para proteger com senha.</p>
     <div class="row-flex">
       <input id="bk-pass" type="password" autocomplete="new-password" placeholder="Senha do arquivo (opcional, recomendada)" />
       <button class="btn" type="button" id="bk-go">Baixar backup</button>
     </div>
-    <p class="muted small">Guarde o arquivo fora do celular (Google Drive, pendrive…). Sem a senha, o arquivo protegido não abre — nem eu consigo recuperar. Para restaurar, me mande o arquivo e a senha numa conversa.</p>`;
+    <p class="muted small">Guarde o arquivo fora do celular (Google Drive, pendrive…). Sem a senha, o arquivo protegido não abre — ninguém consegue recuperar. A senha é sua: digite-a só aqui, no seu aparelho; nunca a mande por chat ou e-mail.</p>
+    <details class="bk-check"><summary>Conferir um backup</summary>
+      <p class="muted small">Abre o arquivo aqui mesmo no aparelho (nada é enviado), confere cada tabela pela impressão digital e compara com o que está no banco agora.</p>
+      <div class="row-flex"><input id="bk-file" type="file" accept=".json,application/json" /><input id="bk-pass2" type="password" autocomplete="off" placeholder="Senha do arquivo (se tiver)" /><button class="btn small" type="button" id="bk-check">Conferir</button></div>
+      <div id="bk-result"></div>
+    </details>`;
   $("#bk-go").onclick = doBackup;
+  $("#bk-check").onclick = checkBackup;
+}
+async function readTable(t) {
+  return allRows(() => BK_TABLES[t].reduce((q, c) => q.order(c), sb.from(t).select("*")));
 }
 async function doBackup() {
   const btn = $("#bk-go");
   btn.disabled = true;
   try {
-    const out = { app: "carteira", versao: 1, gerado_em: new Date().toISOString(), tabelas: {} };
-    for (const t of BK_TABLES) {
+    const tables = {};
+    for (const t of Object.keys(BK_TABLES)) {
       btn.textContent = `Lendo ${t}…`;
-      const { data, error } = await allRows(() => sb.from(t).select("*"));
+      const { data, error } = await readTable(t);
       if (error) throw new Error(`${t}: ${error.message}`);
-      out.tabelas[t] = data;
+      tables[t] = data;
     }
-    let blob, name = `carteira-backup-${new Date().toISOString().slice(0, 10)}`;
+    btn.textContent = "Montando arquivo…";
+    const obj = await buildBackup(tables);
     const pass = $("#bk-pass").value;
-    const plain = new TextEncoder().encode(JSON.stringify(out));
-    if (pass) {
-      // AES-GCM com chave derivada da senha (PBKDF2, 310 mil rodadas)
-      const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
-      const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 310000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
-      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain));
-      const b64 = (u) => btoa(String.fromCharCode(...u));
-      let ctB64 = "";
-      for (let i = 0; i < ct.length; i += 0x8000) ctB64 += String.fromCharCode(...ct.subarray(i, i + 0x8000));
-      blob = new Blob([JSON.stringify({ app: "carteira", cifrado: "AES-256-GCM/PBKDF2-SHA256", iteracoes: 310000, salt: b64(salt), iv: b64(iv), dados: btoa(ctB64) })], { type: "application/json" });
-      name += "-protegido.json";
-    } else {
-      blob = new Blob([plain], { type: "application/json" });
-      name += ".json";
-    }
+    let name = `carteira-backup-${new Date().toISOString().slice(0, 10)}`;
+    const text = pass ? await encryptBackup(obj, pass) : JSON.stringify(obj);
+    name += pass ? "-protegido.json" : ".json";
+    // confere o próprio arquivo antes de entregar (abre, decifra e compara as impressões digitais)
+    const chk = await openBackup(text, pass);
+    if (chk.conferencia.some((c) => c.ok !== true)) throw new Error("o arquivo gerado não passou na conferência");
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
     a.download = name;
     document.body.appendChild(a);
     a.click();
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
     try { localStorage.setItem("bkLast", String(Date.now())); } catch { /* navegador sem armazenamento */ }
-    const n = Object.values(out.tabelas).reduce((x, r) => x + r.length, 0);
-    toast(`Backup pronto: ${n.toLocaleString("pt-BR")} registros em ${name}`);
+    const n = Object.values(tables).reduce((x, r) => x + r.length, 0);
+    toast(`Backup pronto e conferido: ${n.toLocaleString("pt-BR")} registros em ${name}`);
     $("#bk-pass").value = "";
   } catch (e) {
     toast(`Não consegui gerar o backup: ${esc(e.message || e)}`, "err");
   } finally {
     btn.disabled = false;
     renderBackupBox();
+  }
+}
+async function checkBackup() {
+  const f = $("#bk-file").files?.[0], out = $("#bk-result");
+  if (!f) { out.innerHTML = '<p class="err small">Escolha o arquivo do backup.</p>'; return; }
+  out.innerHTML = '<p class="muted small">Conferindo…</p>';
+  try {
+    const { backup, conferencia } = await openBackup(await f.text(), $("#bk-pass2").value);
+    $("#bk-pass2").value = "";
+    const now = {};
+    for (const t of Object.keys(backup.tabelas)) {
+      if (!BK_TABLES[t]) continue;
+      const { count } = await sb.from(t).select("*", { count: "exact", head: true });
+      now[t] = count;
+    }
+    const bad = conferencia.filter((c) => c.ok === false).length, old = conferencia.filter((c) => c.ok == null).length;
+    out.innerHTML = `<p class="${bad ? "err" : "up"} small">${bad ? `✗ ${bad} tabela(s) não batem com o manifesto — arquivo alterado ou corrompido.` : `✓ Arquivo íntegro${old ? ` (${old} tabela(s) sem manifesto: backup antigo)` : ""}.`} Gerado em ${new Date(backup.gerado_em).toLocaleString("pt-BR")}.</p>
+      <div class="table-wrap"><table class="assets"><tr><th>Tabela</th><th>No arquivo</th><th>No banco agora</th><th>Conferência</th></tr>
+      ${conferencia.map((c) => `<tr><td>${esc(c.tabela)}</td><td>${c.linhas.toLocaleString("pt-BR")}</td><td>${now[c.tabela] != null ? now[c.tabela].toLocaleString("pt-BR") : "—"}</td><td>${c.ok === true ? '<span class="up">ok</span>' : c.ok === false ? '<span class="down">diferente</span>' : '<span class="muted">sem manifesto</span>'}</td></tr>`).join("")}
+      </table></div>`;
+  } catch (e) {
+    out.innerHTML = `<p class="err small">✗ ${esc(e.message || e)}</p>`;
   }
 }
 // registro das últimas atualizações (saldos e histórico)
