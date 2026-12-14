@@ -21,6 +21,8 @@ const START = Date.UTC(2019, 0, 1); // até onde voltar no tempo
 const XFER_LIVE = true;
 // baixas com data (2ª auditoria, item 01): só na simulação até o Fábio ver a comparação
 const DATED_LIVE = true;
+// regras da 3ª auditoria: só na simulação até aprovação (a simulação usa por padrão; {"rules":"v21"} força as atuais)
+const RULES_V22_LIVE = false;
 const QUOTES = ["USDT", "FDUSD", "USDC", "BRL", "BTC", "ETH", "BNB", "BUSD", "TUSD"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -126,17 +128,35 @@ async function run(userId: string, opts: { dry?: boolean; trace?: string } = {})
   const t0 = Date.now();
   try {
     const r = await runInner(userId, opts);
+    // faixa de incerteza: o mesmo cálculo SEM o limite "nunca abaixo do saldo atual das carteiras"
+    try {
+      const alt: any = await runInner(userId, { ...opts, dry: true, internal: true, noCap: true, trace: undefined, rules: opts.dry ? opts.rules : (RULES_V22_LIVE ? "v22" : "v21") });
+      const base = r._cmp, faixa: any[] = [];
+      for (const [sym, a] of Object.entries<any>(base.cb)) {
+        const b = alt.cb[sym];
+        const pmA = a.usd / a.qty, pmB = b && b.qty > 0 ? b.usd / b.qty : null;
+        if (pmB == null || Math.abs(pmB / pmA - 1) > 0.005 || Math.abs((b?.qty || 0) / a.qty - 1) > 0.005)
+          faixa.push({ ativo: sym, pm_usd: +pmA.toPrecision(6), pm_usd_sem_limite: pmB != null ? +pmB.toPrecision(6) : null, qtd: +a.qty.toFixed(6), qtd_sem_limite: b ? +b.qty.toFixed(6) : 0 });
+      }
+      const anos: any[] = [];
+      for (const y of new Set([...Object.keys(base.gy), ...Object.keys(alt.gy)])) {
+        const d = (alt.gy[y] || 0) - (base.gy[y] || 0);
+        if (Math.abs(d) >= 1) anos.push({ ano: +y, lucro: Math.round(base.gy[y] || 0), lucro_sem_limite: Math.round(alt.gy[y] || 0) });
+      }
+      r.faixa = { ativos: faixa, anos };
+    } catch (e) { r.faixa = { erro: String((e as Error).message || e) }; }
     if (!opts.dry) await admin.from("sync_runs").insert({ user_id: userId, fn: "historico", ms: Date.now() - t0, ok: true,
       summary: { aviso: r.aviso, spot: r.spot, convert: r.convert, compras_com_reais: r.compras_com_reais, completo: r.completo, transferencias: r.transferencias, alienacoes: r.alienacoes,
-        sem_registro: r.saiu_das_carteiras_sem_registro, baixas_datadas: r.baixas_datadas, baixas_lista: r.baixas_lista, ambiguas: r.transferencias_ambiguas } });
+        sem_registro: r.saiu_das_carteiras_sem_registro, baixas_datadas: r.baixas_datadas, baixas_lista: r.baixas_lista, ambiguas: r.transferencias_ambiguas, faixa: r.faixa, regras: r.regras } });
     return r;
   } catch (e) {
     if (!opts.dry) await admin.from("sync_runs").insert({ user_id: userId, fn: "historico", ms: Date.now() - t0, ok: false, summary: { erro: String((e as Error).message || e) } });
     throw e;
   }
 }
-async function runInner(userId: string, opts: { dry?: boolean; trace?: string } = {}) {
+async function runInner(userId: string, opts: { dry?: boolean; trace?: string; noCap?: boolean; rules?: string; internal?: boolean } = {}) {
   const t0 = Date.now();
+  const v22 = opts.dry ? opts.rules !== "v21" : RULES_V22_LIVE;
   const left = () => 110_000 - (Date.now() - t0);
   const state = await getState(userId);
   const rep: any = { spot: { pares: 0, novas: 0 }, convert: { novas: 0 }, compras_com_reais: { novas: 0 }, completo: true };
@@ -278,11 +298,11 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   const wtx = await readAll("movimentações das carteiras", () => admin.from("transactions").select("id,ts,direction,symbol,amount,network,wallet_id,tx_hash,counterparty")
     .eq("user_id", userId).in("direction", ["in", "out"]).not("network", "in", "(binance,cryptocom)").order("ts").order("id"));
   // XFER_LIVE: liga a regra nova no cálculo gravado (até lá, só na simulação)
-  const xfer: any = opts.dry || XFER_LIVE ? buildTransfers(moves, apiMoves, cdc, wtx) : { map: new Map(), apiKeep: [], stats: null, walletUsed: new Set(), ambiguous: [] };
+  const xfer: any = opts.dry || XFER_LIVE ? buildTransfers(moves, apiMoves, cdc, wtx, { v22 }) : { map: new Map(), apiKeep: [], stats: null, walletUsed: new Set(), ambiguous: [] };
   rep.transferencias = xfer.stats;
   if (xfer.ambiguous.length) rep.transferencias_ambiguas = xfer.ambiguous.slice(0, 100);
   // 01 — saídas das carteiras sem destino conhecido: baixa na própria data
-  const wOuts = opts.dry || DATED_LIVE ? unmatchedWalletOuts(wtx, xfer.walletUsed) : [];
+  const wOuts = opts.dry || DATED_LIVE ? unmatchedWalletOuts(wtx, xfer.walletUsed, { v22 }) : [];
   const datedOut: any[] = [];
   // "Asset Recovery" (sai o token antigo) + "Token Swap - Distribution" (entra o novo) em até 4 dias = troca de nome
   const used = new Set<any>();
@@ -384,7 +404,7 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
     }
     if (ev.kind === "wout") {
       // nunca baixa abaixo do que as carteiras ainda têm hoje (essa parte continua sua, com o custo de origem)
-      const m = ev.x, k = norm(m.symbol), have = outside.get(k) || 0, q = Math.min(Number(m.amount), Math.max(0, have - (walBal.get(k) || 0)));
+      const m = ev.x, k = norm(m.symbol), have = outside.get(k) || 0, q = Math.min(Number(m.amount), opts.noCap ? have : Math.max(0, have - (walBal.get(k) || 0)));
       if (q > 1e-12) {
         outside.set(k, have - q);
         sub(k, q, m.ts);
@@ -516,6 +536,13 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   // cobertura: quanto do saldo de hoje tem custo conhecido
   rep.cobertura = cb.filter((c) => (bal.get(c.symbol) || 0) > 0).map((c) => ({ ativo: c.symbol, com_custo: +c.qty.toFixed(6), saldo: +(bal.get(c.symbol) || 0).toFixed(6), pct: Math.round(1000 * c.qty / (bal.get(c.symbol) || 1)) / 10 }))
     .sort((a, b) => a.pct - b.pct).slice(0, 40);
+  // números para a faixa com/sem limite (comparados em run())
+  const gy: Record<string, number> = {};
+  for (const g of gains) { const y = new Date(new Date(g.ts).getTime() - BRT).getUTCFullYear(); gy[y] = (gy[y] || 0) + Number(g.proceeds_brl) - Number(g.cost_brl); }
+  const cmp = { cb: Object.fromEntries(cb.map((c) => [c.symbol, { qty: c.qty, usd: c.cost_usd, brl: c.cost_brl }])), gy };
+  if (opts.internal) return cmp;
+  Object.defineProperty(rep, "_cmp", { value: cmp, enumerable: false });
+  rep.regras = v22 ? "v2.2 (3ª auditoria)" : "v2.1";
   if (opts.dry) {
     const { data: old } = await admin.from("cost_basis").select("symbol,qty,cost_usd,cost_brl").eq("user_id", userId);
     const om = new Map((old ?? []).map((o) => [o.symbol, o]));

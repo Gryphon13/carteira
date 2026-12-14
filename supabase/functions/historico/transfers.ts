@@ -13,17 +13,27 @@ export const pairScore = (dtMs: number, sent: number, got: number) => Math.abs(d
 type X = { r: any; venue: string; dir: string; sym: string; amt: number; t: number; wallet?: string; net?: string };
 type Pair = { from: X; to: X; kind: "x2x" | "toWallet" | "fromWallet" | "w2w"; s: number };
 
-export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: any[]) {
+// rules.v22: regras da 3ª auditoria (API×CSV pela menor distância global; conflitos entre combinações de pares)
+export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: any[], rules: { v22?: boolean } = {}) {
   // 04 — saque/depósito da API que já está no extrato (CSV): cada linha do extrato cobre UMA linha da API
   const csvX = moves.filter((m) => /^csv-(in|out)-/.test(m.tx_hash || ""));
   const usedCsv = new Set<any>();
   const apiKeep: any[] = [];
-  for (const a of [...apiMoves].sort((x, y) => T(x) - T(y))) {
-    const c = csvX
-      .filter((c) => !usedCsv.has(c) && c.direction === a.direction && norm(c.symbol) === norm(a.symbol) &&
-        Math.abs(Number(c.amount) - Number(a.amount)) <= Math.max(1e-9, Number(a.amount) * 0.002) && Math.abs(T(c) - T(a)) < 2 * H)
-      .sort((x, y) => Math.abs(T(x) - T(a)) - Math.abs(T(y) - T(a)))[0];
-    if (c) usedCsv.add(c); else apiKeep.push(a);
+  const sameMove = (c: any, a: any) => c.direction === a.direction && norm(c.symbol) === norm(a.symbol) &&
+    Math.abs(Number(c.amount) - Number(a.amount)) <= Math.max(1e-9, Number(a.amount) * 0.002) && Math.abs(T(c) - T(a)) < 2 * H;
+  if (rules.v22) {
+    // todos os pares extrato × API, do mais próximo no tempo ao mais distante; cada lado usado uma vez
+    const cand: [any, any, number][] = [];
+    for (const a of apiMoves) for (const c of csvX) if (sameMove(c, a)) cand.push([c, a, Math.abs(T(c) - T(a))]);
+    cand.sort((x, y) => x[2] - y[2]);
+    const usedApi = new Set<any>();
+    for (const [c, a] of cand) if (!usedCsv.has(c) && !usedApi.has(a)) { usedCsv.add(c); usedApi.add(a); }
+    for (const a of apiMoves) if (!usedApi.has(a)) apiKeep.push(a);
+  } else {
+    for (const a of [...apiMoves].sort((x, y) => T(x) - T(y))) {
+      const c = csvX.filter((c) => !usedCsv.has(c) && sameMove(c, a)).sort((x, y) => Math.abs(T(x) - T(a)) - Math.abs(T(y) - T(a)))[0];
+      if (c) usedCsv.add(c); else apiKeep.push(a);
+    }
   }
   const ex: X[] = [
     ...csvX.map((r) => ({ r, venue: "binance", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })),
@@ -79,13 +89,39 @@ export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: a
       ambiguous.push({ ts: c.from.r.ts, ativo: c.from.sym, qtd: c.from.amt, tipo: c.kind, outros: rivals });
     }
   }
-  return { map, apiKeep, stats, walletUsed, ambiguous };
+  // conflitos (v22): uma ponta ficou sem par porque o candidato dela foi usado por um par que tinha alternativa livre.
+  // Outra combinação também fecharia dentro das tolerâncias — não troco nada, mas marco para revisão.
+  const conflicts: any[] = [];
+  if (rules.v22) {
+    const chosenBy = new Map<any, Pair>();
+    for (const c of chosen) { chosenBy.set(c.from.r, c); chosenBy.set(c.to.r, c); }
+    const free = (x: any) => !used.has(x);
+    const seen = new Set<Pair>();
+    for (const p of pairs) {
+      const fromFree = free(p.from.r), toFree = free(p.to.r);
+      if (fromFree === toFree) continue; // ou os dois livres (não casou por outro motivo) ou os dois usados
+      const c = chosenBy.get(fromFree ? p.to.r : p.from.r)!;
+      if (!c || seen.has(c)) continue;
+      // a ponta usada por c tem alternativa livre?
+      const otherEnd = fromFree ? c.from : c.to;
+      const alt = pairs.some((q) => q !== c && (fromFree ? q.from === otherEnd && free(q.to.r) : q.to === otherEnd && free(q.from.r)));
+      if (!alt) continue;
+      seen.add(c);
+      stats.ambiguas++;
+      const loose = fromFree ? p.from : p.to;
+      conflicts.push({ ts: c.from.r.ts, ativo: c.from.sym, qtd: c.from.amt, tipo: c.kind, outros: "conflito",
+        sem_par: { ts: loose.r.ts, qtd: loose.amt, lado: loose.venue, direcao: loose.dir } });
+    }
+  }
+  return { map, apiKeep, stats, walletUsed, ambiguous: [...ambiguous, ...conflicts] };
 }
 
 // saídas das suas carteiras que não casaram com nada viram baixa NA DATA, mas só a parte que nunca voltou:
 // moeda que sai para um destino desconhecido e depois entra de volta (outra carteira sua não cadastrada,
 // staking, troca e destroca) não é venda. Entradas sem origem conhecida "devolvem" as saídas mais antigas (FIFO).
-export function unmatchedWalletOuts(wtx: any[], walletUsed: Set<any>) {
+// rules.v22: só conta como devolução a entrada em até 180 dias depois da saída
+export function unmatchedWalletOuts(wtx: any[], walletUsed: Set<any>, rules: { v22?: boolean } = {}) {
+  const MAXBACK = rules.v22 ? 180 * 24 * H : Infinity;
   const free = wtx.filter((r) => !walletUsed.has(r) && Number(r.amount) > 0 && !isStab(r.symbol))
     .sort((a, b) => T(a) - T(b));
   const open = new Map<string, { r: any; left: number }[]>(); // saídas ainda sem volta, por ativo
@@ -98,6 +134,7 @@ export function unmatchedWalletOuts(wtx: any[], walletUsed: Set<any>) {
       let q = Number(r.amount);
       for (const o of open.get(k) || []) {
         if (q <= 1e-12) break;
+        if (T(r) - T(o.r) > MAXBACK) continue; // saída antiga demais: a entrada nova não a desfaz
         const take = Math.min(q, o.left);
         o.left -= take; q -= take;
       }

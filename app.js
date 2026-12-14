@@ -117,7 +117,20 @@ function pnlDual(r) {
 function pmDual(r) {
   const u = r.costUsd / r.amount, b = r.costBrl != null ? r.costBrl / r.amount : null;
   const [a, ca, o, co] = S.ccy === "BRL" ? [b, "BRL", u, "USD"] : [u, "USD", b, "BRL"];
-  return `<b>${price(a, ca)}</b><div class="alt">${price(o, co)}</div>`;
+  const e = r.avgSrc === "binance" ? estimOf(r.sym) : "";
+  return `<b>${price(a, ca)}</b><div class="alt">${price(o, co)}</div>${e ? `<div class="nets-small"><span class="badge warn" title="${esc(e)}">estimado</span></div>` : ""}`;
+}
+// custo reconstruído com saídas sem destino confirmado: mostra como estimativa (3ª auditoria)
+function estimOf(sym) {
+  const sm = S.histSum || {};
+  const why = [];
+  const bd = (sm.baixas_datadas || []).find((x) => x.ativo === sym);
+  if (bd) why.push(`${qtyFmt(bd.qtd)} saíram das carteiras para destino não confirmado (${bd.n} vez(es))`);
+  const sr = (sm.sem_registro || []).find((x) => x.ativo === sym);
+  if (sr) why.push(`${qtyFmt(sr.qtd)} sumiram sem data identificada`);
+  const fx = (sm.faixa?.ativos || []).find((x) => x.ativo === sym);
+  if (fx) why.push(`sem o limite pelo saldo atual, o preço médio seria US$ ${fx.pm_usd_sem_limite ?? "—"} (com: US$ ${fx.pm_usd})`);
+  return why.length ? `Preço médio estimado: ${why.join("; ")}.` : "";
 }
 function ago(ts) {
   if (!ts) return "";
@@ -347,7 +360,7 @@ async function allRows(make) {
   return { data: out, error: null };
 }
 async function loadAll() {
-  const [w, h, m, st, tx, sn, pf, cb, fl, op, fu, tg, pfl] = await Promise.all([
+  const [w, h, m, st, tx, sn, pf, cb, fl, op, fu, tg, pfl, hs, decl] = await Promise.all([
     sb.from("wallets").select("*").order("created_at"),
     sb.from("holdings").select("*"),
     sb.from("manual_assets").select("*").order("created_at"),
@@ -361,6 +374,8 @@ async function loadAll() {
     allRows(() => sb.from("futures_income").select("ts,kind,asset,amount,trade_id").order("ts").order("id")),
     sb.from("sell_targets").select("*").order("price_usd"),
     allRows(() => sb.from("perf_flows").select("ts,brl,usd,kind,symbol").order("ts").order("id")),
+    sb.from("sync_runs").select("summary,started_at").eq("fn", "historico").eq("ok", true).order("started_at", { ascending: false }).limit(1),
+    sb.from("ir_declared").select("*"),
   ]);
   for (const r of [w, h, m, st, tx, sn]) if (r.error) throw r.error;
   S.wallets = w.data;
@@ -375,6 +390,8 @@ async function loadAll() {
   S.fut = fu.data || [];
   S.targets = tg.data || [];
   S.flows = pfl?.data || [];
+  S.histSum = hs?.data?.[0]?.summary || {};
+  S.declared = Object.fromEntries((decl?.data || []).map((d) => [d.year, d]));
   S.flags = Object.fromEntries((fl.data || []).map((x) => [`${x.network}:${x.contract.toLowerCase()}`, x.status]));
   const last = S.holdings.reduce((m, x) => (x.updated_at > m ? x.updated_at : m), "");
   $("#last-sync").textContent = last ? `Saldos atualizados ${ago(last)}` : "Ainda não sincronizado";
@@ -564,13 +581,23 @@ async function runSim() {
       dailyCloses("BTCUSDT", flows[0].t - 7 * DAY),
       dailyCloses("USDTBRL", flows[0].t - 7 * DAY),
     ]);
-    const series = (pts) => { const a = (pts || []).map((p) => [p.t * 1000, p.c]).sort((x, y) => x[0] - y[0]); return (ms) => { let lo = 0, hi = a.length - 1, r = null; while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m][0] <= ms + DAY / 2) { r = a[m][1]; lo = m + 1; } else hi = m - 1; } return r; }; };
-    const fxY = series(bench.usdbrl), sp = series(bench.sp500tr), ib = series(bench.ibov);
+    // cotação mais recente até a data, desde que tenha no máximo 5 dias (feriado/fim de semana); mais velha = ausente
+    const STALE = 5 * DAY;
+    const cover = {};
+    const series = (pts, name) => {
+      const a = (pts || []).filter((p) => p.c != null).map((p) => [p.t * 1000, p.c]).sort((x, y) => x[0] - y[0]);
+      if (name) cover[name] = a.length ? [a[0][0], a[a.length - 1][0]] : null;
+      return (ms) => { let lo = 0, hi = a.length - 1, r = null, rt = 0; while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m][0] <= ms + DAY / 2) { r = a[m][1]; rt = a[m][0]; lo = m + 1; } else hi = m - 1; } return r != null && ms - rt <= STALE ? r : null; };
+    };
+    const fxY = series(bench.usdbrl, "Dólar (Yahoo)"), sp = series(bench.sp500tr, bench.sp_serie === "^GSPC" ? "S&P 500 sem dividendos" : "S&P 500 com dividendos"), ib = series(bench.ibov, "Ibovespa");
     // CDI acumulado (índice)
     const cdiPts = (bench.cdi || []).sort((a, b) => a.t - b.t);
     let idx = 1; const cdiIdx = cdiPts.map((p) => [p.t * 1000, (idx *= 1 + p.r / 100)]);
-    const cdiAt = (ms) => { let r = 1; for (const [t, v] of cdiIdx) { if (t <= ms) r = v; else break; } return r; };
+    cover["CDI (Banco Central)"] = cdiIdx.length ? [cdiIdx[0][0], cdiIdx[cdiIdx.length - 1][0]] : null;
+    // CDI: fora do período coberto pela série (ou com buraco maior que 5 dias) = ausente
+    const cdiAt = (ms) => { if (!cdiIdx.length || ms < cdiIdx[0][0] - STALE) return null; let r = 1, rt = cdiIdx[0][0]; for (const [t, v] of cdiIdx) { if (t <= ms + DAY / 2) { r = v; rt = t; } else break; } return ms - rt <= STALE ? r : null; };
     const btcBrl = (ms) => { const d = Math.floor(ms / DAY) * DAY, u = closeAt(kb, d), f = closeAt(kf, d); return u && f ? u * f : null; };
+    if (kb?.d0) cover["Bitcoin (Binance)"] = [kb.d0, kb.d0 + (kb.c.length - 1) * DAY];
     const now = Date.now();
     const bm = [
       ["Só Bitcoin", btcBrl],
@@ -612,6 +639,7 @@ async function runSim() {
           : `<tr><td>${r.name}<div class="nets-small err">não comparável: ${why}</div></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>`;
       }).join("")}
     </table></div>
+    <p class="muted small">Período coberto por cada série: ${Object.entries(cover).map(([n, c]) => `${esc(n)} ${c ? `${new Date(c[0]).toLocaleDateString("pt-BR")} a ${new Date(c[1]).toLocaleDateString("pt-BR")}` : "sem dados"}`).join(" · ")}. Cotação com mais de 5 dias de atraso conta como ausente.</p>
     <p class="muted small">Mesmas datas e valores em reais dos aportes e retiradas da seção Desempenho (${flows.length} movimentos desde ${new Date(flows[0].t).toLocaleDateString("pt-BR")}). Sem impostos, taxas e come-cotas — o CDI real, líquido de IR, rende menos. Não é recomendação: o passado não garante o futuro.</p>`;
   } catch (e) {
     $("#sim-box").innerHTML = `<p class="err">Não consegui simular: ${esc(e.message || e)}</p>`;
@@ -2012,7 +2040,7 @@ function openAsset(sym, isB3 = false) {
       ["30 dias", `<span class="${cls(changeP(sym, "30d"))}">${pct(changeP(sym, "30d")) || "—"}</span>`],
       ["Quantidade", qty(r?.amount)],
       ["Valor", `${money(r?.value, "USD")}<div class="small muted">${money(r?.value != null && rate() ? r.value * rate() : null, "BRL")}</div>`],
-      ["Preço médio" + (r?.avgSrc === "binance" ? " (automático)" : r?.avgSrc === "manual" ? " (manual)" : ""), r?.costUsd && r?.amount ? `${price(r.costUsd / r.amount, "USD")}<div class="sub2">${price(r.costBrl != null ? r.costBrl / r.amount : null, "BRL")}${r.fxKnown ? "" : " (dólar de hoje)"}</div>` : '<span class="muted small">não informado</span>'],
+      ["Preço médio" + (r?.avgSrc === "binance" ? " (automático)" : r?.avgSrc === "manual" ? " (manual)" : ""), r?.costUsd && r?.amount ? `${r.avgSrc === "binance" && estimOf(sym) ? `<span class="badge warn" title="${esc(estimOf(sym))}">estimado</span> ` : ""}${price(r.costUsd / r.amount, "USD")}<div class="sub2">${price(r.costBrl != null ? r.costBrl / r.amount : null, "BRL")}${r.fxKnown ? "" : " (dólar de hoje)"}</div>` : '<span class="muted small">não informado</span>'],
       ["Resultado", r?.pnlUsd != null ? `<span class="${cls(r.pnlUsd)}">${money(r.pnlUsd, "USD")} <span class="small">(${r.costUsd ? pct(r.pnlUsd / r.costUsd) : "—"})${r.usdApprox ? " aprox." : ""}</span></span><div class="sub2 ${cls(r.pnlBrl)}">${money(r.pnlBrl, "BRL")} (${r.costBrl ? pct(r.pnlBrl / r.costBrl) : "—"})${r.fxEffect != null && Math.abs(r.fxEffect) >= 0.5 ? `<br><span class="muted">efeito do câmbio: ${sgnG(r.fxEffect, (v) => money(v, "BRL"))}</span>` : ""}</div>` : '<span class="muted small">—</span>'],
     ].map(([k, v]) => `<div class="stat"><div class="muted small">${k}</div><div class="v">${v}</div></div>`).join("");
     const cbx = S.cb[sym];
@@ -2202,10 +2230,33 @@ async function renderIRPend(Y, gains, stableGains) {
     if (sm.ambiguas?.length) items.push(["info", `${sm.ambiguas.length} transferência(s) entre contas suas tinham mais de um par possível (escolhi o mais próximo em horário e valor): ${sm.ambiguas.slice(0, 6).map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)} em ${new Date(x.ts).toLocaleDateString("pt-BR")}`).join(", ")}${sm.ambiguas.length > 6 ? "…" : ""}.`]);
   } catch { /* sem registro ainda */ }
   if (stableGains.length) items.push(["ok", `${stableGains.length} troca(s) envolvendo dólar digital (USDT, USDC, USDC.e…) ficaram fora do lucro: valem praticamente US$ 1 e só mudam de nome.`]);
+  // ano já declarado: avisa se um recálculo mudou os números (não troca em silêncio)
+  const lucroY = gains.reduce((a, x) => a + Number(x.proceeds_brl) - Number(x.cost_brl), 0);
+  const bensY = S.irBensTot ?? null;
+  const dec = S.declared?.[Y];
+  if (dec) {
+    const dl = lucroY - Number(dec.lucro_brl || 0), db = bensY != null && dec.bens_custo_brl != null ? bensY - Number(dec.bens_custo_brl) : 0;
+    if (Math.abs(dl) >= 1 || Math.abs(db) >= 1)
+      items.unshift(["warn", `Os números de ${Y} mudaram desde que você marcou o ano como declarado em ${new Date(dec.declared_at).toLocaleDateString("pt-BR")}: lucro ${brlFmt(Number(dec.lucro_brl))} → ${brlFmt(lucroY)}${Math.abs(db) >= 1 ? `; custo em 31/12 ${brlFmt(Number(dec.bens_custo_brl))} → ${brlFmt(bensY)}` : ""}. Veja o motivo antes de retificar.`]);
+    else items.push(["ok", `${Y} marcado como declarado em ${new Date(dec.declared_at).toLocaleDateString("pt-BR")}: os números continuam iguais.`]);
+  }
+  const decBtn = Y < new Date().getFullYear()
+    ? `<div class="row-flex"><button class="btn small ${dec ? "ghost" : ""}" type="button" id="ir-declare">${dec ? `Atualizar o registro de ${Y} como declarado` : `Marcar ${Y} como declarado`}</button><span class="muted small">Guarda lucro (${brlFmt(lucroY)}) e custo em 31/12 (${brlFmt(bensY)}) para avisar se algum recálculo mudar esse ano.</span></div>`
+    : "";
   $("#ir-pend-sum").textContent = items.filter((i) => i[0] === "warn").length ? `${items.filter((i) => i[0] === "warn").length} para resolver` : "nada bloqueando";
-  $("#ir-pend").innerHTML = items.length
+  $("#ir-pend").innerHTML = (items.length
     ? `<ul class="ir-pend">${items.map(([k, t]) => `<li class="${k}">${t}</li>`).join("")}</ul>`
-    : '<p class="up">Nenhuma pendência encontrada para este ano.</p>';
+    : '<p class="up">Nenhuma pendência encontrada para este ano.</p>') + decBtn;
+  const btn = $("#ir-declare");
+  if (btn) btn.onclick = async () => {
+    if (!(await confirmBox(`Registrar ${Y} como declarado com lucro de ${brlFmt(lucroY)} e custo em 31/12 de ${brlFmt(bensY)}?`))) return;
+    const row = { user_id: S.user.id, year: Y, lucro_brl: Math.round(lucroY * 100) / 100, bens_custo_brl: bensY != null ? Math.round(bensY * 100) / 100 : null, alienacoes: gains.length, regras: S.histSum?.regras || null, declared_at: new Date().toISOString() };
+    const { error } = await sb.from("ir_declared").upsert(row);
+    if (error) return toast(`✗ ${esc(error.message)}`, "err");
+    S.declared = { ...(S.declared || {}), [Y]: row };
+    toast(`✓ ${Y} registrado como declarado.`);
+    renderIRPend(Y, gains, stableGains);
+  };
 }
 async function renderIR() {
   if (!irLoaded) {
@@ -2311,6 +2362,7 @@ async function renderIR() {
       + list.map((it) => row(it, prev.get(`${it.sym}|${it.id}`), false)).join("")
       + gone.map((it) => row(it, it, true)).join("");
     const tot = list.reduce((a, it) => a + (it.cost || 0), 0);
+    S.irBensTot = tot;
     $("#ir-bens-sum").textContent = `custo total em 31/12/${Y}: ${brlFmt(tot)}`;
     const noCost = list.filter((it) => it.cost == null).map((it) => it.sym);
     S.irNoCost = list.filter((it) => it.cost == null && (bySym.get(it.sym) || 0) >= 0).map((it) => it.sym);

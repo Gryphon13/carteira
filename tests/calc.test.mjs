@@ -200,3 +200,33 @@ test("3ª: câmbio ausente não vira perda total no TWR", () => {
   const r2 = twr([...snaps, { taken_at: new Date(t0 + 2 * D).toISOString(), cripto: 110, usd_brl: 5 }], [], "brl");
   near(r2.r, 0.1); assert.equal(r2.missing, 1);
 });
+
+// ---------------- casos da 3ª auditoria (regras v2.2)
+test("3ª/v2.2: extrato casa com a linha da API mais próxima, não com a primeira lida", () => {
+  const T0 = Date.UTC(2026, 0, 1), M = 60e3;
+  const csv = { ts: new Date(T0 + 100 * M).toISOString(), direction: "out", symbol: "DOT", amount: "50", tx_hash: "csv-out-9" };
+  const a0 = { ts: new Date(T0).toISOString(), direction: "out", symbol: "DOT", amount: "50", tx_hash: "0x0" };
+  const a1 = { ts: new Date(T0 + 101 * M).toISOString(), direction: "out", symbol: "DOT", amount: "50", tx_hash: "0x1" };
+  assert.deepEqual(buildTransfers([csv], [a0, a1], [], [], { v22: true }).apiKeep.map((x) => x.tx_hash), ["0x0"]);
+  assert.deepEqual(buildTransfers([csv], [a0, a1], [], []).apiKeep.map((x) => x.tx_hash), ["0x1"]); // regra antiga (v2.1)
+});
+
+test("3ª/v2.2: combinação alternativa de pares vira conflito para revisão", () => {
+  const T0 = Date.UTC(2026, 0, 1), M = 60e3;
+  const o1 = { ts: new Date(T0).toISOString(), direction: "out", symbol: "DOT", amount: "100", tx_hash: "csv-out-a" };
+  const o2 = { ts: new Date(T0 + M).toISOString(), direction: "out", symbol: "DOT", amount: "110", tx_hash: "csv-out-b" };
+  const i1 = { ts: new Date(T0 + 2 * M).toISOString(), direction: "in", symbol: "DOT", amount: "100", wallet_id: "w" };
+  const i2 = { ts: new Date(T0 + 3 * M).toISOString(), direction: "in", symbol: "DOT", amount: "95", wallet_id: "w" };
+  const x = buildTransfers([o1, o2], [], [], [i1, i2], { v22: true });
+  assert.equal(x.map.get(o1).recv, 100);          // a escolha não muda
+  assert.ok(x.ambiguous.some((a) => a.outros === "conflito")); // mas fica marcada
+});
+
+test("3ª/v2.2: entrada mais de 180 dias depois não desfaz a saída", () => {
+  const w = [
+    { ts: "2024-01-01T00:00:00Z", direction: "out", symbol: "DOT", amount: "100" },
+    { ts: "2025-01-01T00:00:00Z", direction: "in", symbol: "DOT", amount: "100" },
+  ];
+  assert.equal(unmatchedWalletOuts(w, new Set(), { v22: true })[0].amount, 100);
+  assert.equal(unmatchedWalletOuts(w, new Set()).length, 0); // regra antiga (v2.1)
+});
