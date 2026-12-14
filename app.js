@@ -2421,8 +2421,84 @@ function renderWalletForm() {
     ? EVM_NETS.map((n) => `<label><input type="checkbox" value="${n}" ${EVM_DEFAULT.includes(n) ? "checked" : ""}/> ${NET[n]}</label>`).join("")
     : "";
 }
+// ------------------------------------------------------------------ backup (arquivo no seu aparelho)
+const BK_TABLES = ["wallets", "holdings", "transactions", "binance_trades", "cost_basis", "cost_basis_year", "realized_gains", "futures_income",
+  "snapshots", "manual_assets", "manual_ops", "asset_settings", "token_flags", "user_prefs", "sell_targets"];
+const bkLast = () => { try { return Number(localStorage.getItem("bkLast") || 0); } catch { return 0; } };
+function renderBackupBox() {
+  const last = bkLast(), days = last ? Math.floor((Date.now() - last) / DAY) : null;
+  $("#bk-last").innerHTML = last ? `último: ${new Date(last).toLocaleDateString("pt-BR")}${days > 30 ? ' <span class="badge warn">faz mais de 30 dias</span>' : ""}` : '<span class="badge warn">nenhum ainda</span>';
+  $("#backup-box").innerHTML = `
+    <p class="muted small">Baixa num arquivo tudo o que o app guarda: carteiras, saldos, movimentações, histórico da Binance, preços médios, metas e fotos diárias. As chaves da Binance e do Resend <b>não</b> vão no arquivo (ficam só no Supabase). Os endereços das carteiras vão: por isso dá para proteger com senha.</p>
+    <div class="row-flex">
+      <input id="bk-pass" type="password" autocomplete="new-password" placeholder="Senha do arquivo (opcional, recomendada)" />
+      <button class="btn" type="button" id="bk-go">Baixar backup</button>
+    </div>
+    <p class="muted small">Guarde o arquivo fora do celular (Google Drive, pendrive…). Sem a senha, o arquivo protegido não abre — nem eu consigo recuperar. Para restaurar, me mande o arquivo e a senha numa conversa.</p>`;
+  $("#bk-go").onclick = doBackup;
+}
+async function doBackup() {
+  const btn = $("#bk-go");
+  btn.disabled = true;
+  try {
+    const out = { app: "carteira", versao: 1, gerado_em: new Date().toISOString(), tabelas: {} };
+    for (const t of BK_TABLES) {
+      btn.textContent = `Lendo ${t}…`;
+      const { data, error } = await allRows(() => sb.from(t).select("*"));
+      if (error) throw new Error(`${t}: ${error.message}`);
+      out.tabelas[t] = data;
+    }
+    let blob, name = `carteira-backup-${new Date().toISOString().slice(0, 10)}`;
+    const pass = $("#bk-pass").value;
+    const plain = new TextEncoder().encode(JSON.stringify(out));
+    if (pass) {
+      // AES-GCM com chave derivada da senha (PBKDF2, 310 mil rodadas)
+      const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+      const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pass), "PBKDF2", false, ["deriveKey"]);
+      const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 310000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+      const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plain));
+      const b64 = (u) => btoa(String.fromCharCode(...u));
+      let ctB64 = "";
+      for (let i = 0; i < ct.length; i += 0x8000) ctB64 += String.fromCharCode(...ct.subarray(i, i + 0x8000));
+      blob = new Blob([JSON.stringify({ app: "carteira", cifrado: "AES-256-GCM/PBKDF2-SHA256", iteracoes: 310000, salt: b64(salt), iv: b64(iv), dados: btoa(ctB64) })], { type: "application/json" });
+      name += "-protegido.json";
+    } else {
+      blob = new Blob([plain], { type: "application/json" });
+      name += ".json";
+    }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+    try { localStorage.setItem("bkLast", String(Date.now())); } catch { /* navegador sem armazenamento */ }
+    const n = Object.values(out.tabelas).reduce((x, r) => x + r.length, 0);
+    toast(`Backup pronto: ${n.toLocaleString("pt-BR")} registros em ${name}`);
+    $("#bk-pass").value = "";
+  } catch (e) {
+    toast(`Não consegui gerar o backup: ${esc(e.message || e)}`, "err");
+  } finally {
+    btn.disabled = false;
+    renderBackupBox();
+  }
+}
+// registro das últimas atualizações (saldos e histórico)
+async function renderRuns() {
+  const { data } = await sb.from("sync_runs").select("fn,started_at,ms,ok,summary").order("started_at", { ascending: false }).limit(12);
+  const nm = { sync: "Saldos", historico: "Histórico Binance / preço médio" };
+  $("#runs-box").innerHTML = !data?.length ? '<p class="muted small">Ainda sem registros.</p>' : `<div class="table-wrap"><table class="assets">
+    <tr><th>Quando</th><th>O quê</th><th>Resultado</th><th class="hide-sm">Tempo</th></tr>
+    ${data.map((r) => {
+      const bad = (r.summary?.carteiras || []).filter((c) => !c.ok);
+      const det = !r.ok ? esc(r.summary?.erro || bad.map((c) => `${c.c}: ${c.e || "erro"}`).join("; ") || "erro") : r.fn === "historico" ? `${r.summary?.alienacoes ?? "—"} vendas/trocas · ${r.summary?.transferencias ? r.summary.transferencias.para_carteira + r.summary.transferencias.da_carteira + r.summary.transferencias.entre_corretoras + " transferências entre contas suas" : ""}` : `${(r.summary?.carteiras || []).length} carteira(s)`;
+      return `<tr><td>${new Date(r.started_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td>${nm[r.fn] || r.fn}</td><td><span class="${r.ok ? "up" : "down"}">${r.ok ? "ok" : "falhou"}</span><div class="nets-small">${det}</div></td><td class="hide-sm">${r.ms != null ? (r.ms / 1000).toFixed(1) + " s" : "—"}</td></tr>`;
+    }).join("")}</table></div>`;
+}
 function renderCadastros() {
   renderNotifyBox();
+  renderBackupBox();
+  renderRuns().catch(() => {});
   // o botão avulso da Crypto.com só aparece até a carteira existir (depois fica na própria carteira)
   $("#cdc-hint")?.classList.toggle("hidden", S.wallets.some((w) => w.kind === "cryptocom"));
   $("#wallet-list").innerHTML = S.wallets
@@ -2566,6 +2642,7 @@ async function runSync(walletId, wbtn) {
     if (errs.length) toast(`<b>${errs.length} carteira(s) com problema</b>${errs.map((c) => `<div>✗ ${esc(c.carteira)}: ${esc(c.erro)}</div>`).join("")}`, "err", 15000);
     else toast(`✓ <b>Saldos atualizados</b> (${(data.carteiras || []).length} carteira(s)).`, "ok");
     await loadAll();
+    if (!S.bkNag && Date.now() - bkLast() > 30 * DAY) { S.bkNag = true; toast("💾 Faz tempo que você não baixa um <b>backup</b> dos dados. Está em <b>Cadastros → Backup dos seus dados</b>.", "ok", 12000); }
     // compras e vendas da Binance vêm por outra consulta (mais lenta): roda em segundo plano
     if (!walletId || S.wallets.find((w) => w.id === walletId)?.kind === "binance") bgHistorico();
   } catch (e) {

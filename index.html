@@ -19,7 +19,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23f5a524'/><path d='M8 21l5-6 4 3 7-8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=27" />
+  <link rel="stylesheet" href="style.css?v=28" />
 </head>
 <body>
   <!-- Login -->
@@ -312,6 +312,16 @@
       </section>
 
       <section class="card">
+        <div class="card-head"><h2>Backup dos seus dados</h2><span class="muted small" id="bk-last"></span></div>
+        <div id="backup-box"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Últimas atualizações</h2><span class="muted small">saldos e histórico</span></div>
+        <div id="runs-box"></div>
+      </section>
+
+      <section class="card">
         <div class="card-head"><h2>Lista do TradingView</h2><span class="muted small" id="tv-count"></span></div>
         <form id="tv-form" class="form compact">
           <p class="hint">No TradingView, abra a lista → botão <b>Visão avançada</b> → <b>Exportar lista</b> e escolha o arquivo .txt abaixo. Se o seu plano não tiver exportação, cole os símbolos separados por vírgula ou um por linha (ex.: <code>BINANCE:BTCUSDT, BMFBOVESPA:PETR4</code>). Linhas começando com <code>###</code> viram seções.</p>
@@ -383,6 +393,6 @@
   </div>
 
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="app.js?v=44"></script>
+  <script type="module" src="app.js?v=45"></script>
 </body>
 </html>

@@ -351,6 +351,16 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
     for (const [symbol, p] of pos) if (p.qty > 1e-12) yearRows.push({ user_id: userId, year: y, symbol, qty: p.qty, cost_usd: p.usd, cost_brl: p.brl });
   };
   const txRows: any[] = [];
+  // dinheiro que entrou e saiu das criptos (para a rentabilidade): negativo = aporte, positivo = retirada
+  const flows: any[] = [];
+  const flow = async (tsIso: string, ms: number, brl: number | null, usd: number | null, kind: string, sym: string) => {
+    const fx = await brlPerUsd(ms);
+    if (usd == null && brl != null) usd = brl / fx;
+    if (brl == null && usd != null) brl = usd * fx;
+    if (!usd || !isFinite(usd)) return;
+    flows.push({ ts: tsIso, brl, usd, kind, symbol: sym });
+  };
+  const mkt = async (sym: string, a: number, ms: number) => (isStab(sym) ? a : ((await usdAt(sym, ms)) ?? 0) * a) || null;
   // rastro de um ativo (só na simulação): como a quantidade e o preço médio mudaram em cada evento
   const trace: any[] = [];
   let curEv: any = null, lastQ = -1, lastU = -1;
@@ -385,7 +395,11 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
           const back = Math.min(a, outside.get(m.symbol) || 0);
           outside.set(m.symbol, (outside.get(m.symbol) || 0) - back);
           const rest = a - back; // o que veio de fora do que a corretora registrou: entra pelo preço do dia
-          if (rest > 1e-12) { const px = await usdAt(m.symbol, ts); if (px) add(m.symbol, rest, rest * px, rest * px * (await brlPerUsd(ts)), m.ts); }
+          if (rest > 1e-12) {
+            const px = await usdAt(m.symbol, ts);
+            if (px) add(m.symbol, rest, rest * px, rest * px * (await brlPerUsd(ts)), m.ts);
+            await flow(m.ts, ts, null, -((await mkt(m.symbol, rest, ts)) || 0), "deposito", m.symbol);
+          }
           continue;
         }
       }
@@ -395,6 +409,15 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
       const m = ev.x, a = Number(m.amount), q = m.quote_asset || null, qa = Number(m.quote_amount || 0);
       const fx = await brlPerUsd(ts);
       const usdOfQuote = async () => !q || !qa ? null : q === "USD" || isStab(q) ? qa : q === "BRL" ? qa / fx : ((await usdAt(q, ts)) ?? 0) * qa || null;
+      if (m.symbol !== "BRL" && q !== null && (m.direction === "buy" || m.direction === "sell") && (q === "BRL" || q === "USD")) {
+        const v = q === "BRL" ? qa : null, u = q === "USD" ? qa : null;
+        await flow(m.ts, ts, v != null ? (m.direction === "buy" ? -v : v) : null, u != null ? (m.direction === "buy" ? -u : u) : null, m.direction === "buy" ? "compra" : "venda", m.symbol);
+      }
+      if (m.direction === "out" && /Sold /i.test(m.counterparty || "") && q === "USD" && qa) await flow(m.ts, ts, null, qa, "venda", m.symbol);
+      if (m.symbol !== "BRL" && ((m.direction === "in" && /Deposit/i.test(m.counterparty || "")) || (m.direction === "out" && /Withdraw/i.test(m.counterparty || "")))) {
+        const v = await mkt(m.symbol, a, ts);
+        if (v) await flow(m.ts, ts, null, m.direction === "out" ? v : -v, m.direction === "out" ? "saque" : "deposito", m.symbol);
+      }
       if (m.direction === "buy") {
         let usd = await usdOfQuote();
         if (usd == null) { const px = await usdAt(m.symbol, ts); usd = px ? px * a : 0; }
@@ -415,6 +438,12 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
     }
     if (ev.kind === "move") {
       const m = ev.x, a = Number(m.amount);
+      // saque para terceiros / depósito vindo de fora (não casou com conta sua): conta como retirada / aporte
+      const isApi = !/^csv-/.test(m.tx_hash || "");
+      if (m.symbol !== "BRL" && (isApi || /^csv-(in|out)-/.test(m.tx_hash || ""))) {
+        const v = await mkt(m.symbol, a, ts);
+        if (v) await flow(m.ts, ts, null, m.direction === "out" ? v : -v, m.direction === "out" ? "saque" : "deposito", m.symbol);
+      }
       if (m.direction === "out") sub(m.symbol, a, m.ts);
       else {
         // entrada (depósito, rendimento, ajuste): custo = preço do dia
@@ -431,6 +460,8 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
     else { const px = await usdAt(t.quote, ts); if (px) usd = qq * px; }
     if (usd == null) { const px = await usdAt(t.base, ts); usd = px ? bq * px : 0; }
     const brl = t.quote === "BRL" ? qq : usd * (await brlPerUsd(ts));
+    if (t.quote === "BRL") await flow(t.ts, ts, t.is_buy ? -qq : qq, null, t.is_buy ? "compra" : "venda", t.base);
+    else if (t.base === "BRL") await flow(t.ts, ts, t.is_buy ? bq : -bq, null, t.is_buy ? "venda" : "compra", t.quote);
     if (RENAMES.has(`${t.quote}>${t.base}`)) {
       rename(t.quote, qq, t.base, bq, t.ts);
       txRows.push({ user_id: userId, wallet_id: null, source: "Binance", network: "binance", tx_hash: t.id, ts: t.ts, direction: "buy", symbol: t.base, amount: bq, quote_asset: t.quote, quote_amount: qq, counterparty: `Troca de token ${t.quote} → ${t.base}`, url: null });
@@ -469,7 +500,7 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   const semRegistro: any[] = [];
   for (const [sym, q] of outside) {
     const excess = q - (walBal.get(norm(sym)) || 0);
-    if (excess > 1e-9) { sub(sym, excess, new Date().toISOString()); semRegistro.push({ ativo: sym, qtd: +excess.toFixed(6) }); }
+    if (excess > 1e-9 && !isStab(sym)) { sub(sym, excess, new Date().toISOString()); semRegistro.push({ ativo: sym, qtd: +excess.toFixed(6) }); }
   }
   if (semRegistro.length) rep.saiu_das_carteiras_sem_registro = semRegistro;
   // liga as movimentações à carteira Binance (se existir)
@@ -501,9 +532,10 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   }
   // preço médio, fotos de fim de ano e ganhos realizados trocados numa só transação
   const strip = (rows: any[]) => rows.map(({ user_id, ...r }) => r);
-  const { error: eRep } = await admin.rpc("replace_cost_tables", { p_user: userId, p_cb: strip(cb), p_years: strip(yearRows), p_gains: strip(gains) });
+  const { error: eRep } = await admin.rpc("replace_cost_tables", { p_user: userId, p_cb: strip(cb), p_years: strip(yearRows), p_gains: strip(gains), p_flows: flows });
   if (eRep) throw new Error(`gravar preço médio: ${eRep.message}`);
   rep.alienacoes = gains.length;
+  rep.fluxos = flows.length;
   rep.operacoes = trades?.length ?? 0;
   rep.ativos_com_preco_medio = cb.length;
   rep.ms = Date.now() - t0;

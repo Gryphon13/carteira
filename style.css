@@ -443,3 +443,5 @@ label.inline select { width: auto; }
 .ir-pend li.warn::before { content: "⚠️"; font-size: 12px; }
 .ir-pend li.info::before { content: "ℹ️"; font-size: 12px; }
 .ir-pend li.ok::before { content: "✓"; color: var(--up, #16a34a); }
+.row-flex { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.row-flex input { flex: 1 1 220px; min-width: 0; }
