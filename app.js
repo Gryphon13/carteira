@@ -367,19 +367,20 @@ async function allRows(make) {
   return { data: out, error: null };
 }
 async function loadAll() {
-  const [w, h, m, st, tx, sn, pf, cb, fl, op, fu, tg] = await Promise.all([
+  const [w, h, m, st, tx, sn, pf, cb, fl, op, fu, tg, pfl] = await Promise.all([
     sb.from("wallets").select("*").order("created_at"),
     sb.from("holdings").select("*"),
     sb.from("manual_assets").select("*").order("created_at"),
     sb.from("asset_settings").select("*"),
     allRows(() => sb.from("transactions").select("*").order("ts", { ascending: false }).order("id")),
-    sb.from("snapshots").select("taken_at,total_usd,total_brl,usd_brl").order("taken_at").limit(5000),
+    sb.from("snapshots").select("taken_at,total_usd,total_brl,usd_brl,cripto:breakdown->cripto_usd").order("taken_at").limit(5000),
     sb.from("user_prefs").select("*").maybeSingle(),
     sb.from("cost_basis").select("*"),
     sb.from("token_flags").select("*"),
     sb.from("manual_ops").select("*").order("op_date"),
     allRows(() => sb.from("futures_income").select("ts,kind,asset,amount,trade_id").order("ts").order("id")),
     sb.from("sell_targets").select("*").order("price_usd"),
+    allRows(() => sb.from("perf_flows").select("ts,brl,usd,kind,symbol").order("ts").order("id")),
   ]);
   for (const r of [w, h, m, st, tx, sn]) if (r.error) throw r.error;
   S.wallets = w.data;
@@ -393,6 +394,7 @@ async function loadAll() {
   S.ops = op.data || [];
   S.fut = fu.data || [];
   S.targets = tg.data || [];
+  S.flows = pfl?.data || [];
   S.flags = Object.fromEntries((fl.data || []).map((x) => [`${x.network}:${x.contract.toLowerCase()}`, x.status]));
   const last = S.holdings.reduce((m, x) => (x.updated_at > m ? x.updated_at : m), "");
   $("#last-sync").textContent = last ? `Saldos atualizados ${ago(last)}` : "Ainda não sincronizado";
@@ -470,9 +472,84 @@ setInterval(() => S.user && loadQuotes(), 30_000);
 
 if (new URLSearchParams(location.search).has("debug")) window.__S = S; // para diagnóstico no console
 
+// ------------------------------------------------------------------ desempenho (TIR e retorno ponderado pelo tempo)
+// TIR (XIRR): a taxa anual que faz o valor presente de todos os aportes, retiradas e do saldo de hoje dar zero
+function xirr(cf) {
+  const f = cf.filter((x) => x.v && isFinite(x.v)).sort((a, b) => a.t - b.t);
+  if (f.length < 2 || !f.some((x) => x.v < 0) || !f.some((x) => x.v > 0)) return null;
+  const t0 = f[0].t, Y = 365.25 * DAY;
+  const npv = (r) => f.reduce((a, x) => a + x.v / Math.pow(1 + r, (x.t - t0) / Y), 0);
+  let lo = -0.9999, hi = 10, flo = npv(lo), fhi = npv(hi);
+  if (flo * fhi > 0) return null;
+  for (let i = 0; i < 200; i++) {
+    const mid = (lo + hi) / 2, fm = npv(mid);
+    if (Math.abs(fm) < 1e-7 || hi - lo < 1e-9) return mid;
+    if (flo * fm < 0) { hi = mid; fhi = fm; } else { lo = mid; flo = fm; }
+  }
+  return (lo + hi) / 2;
+}
+// retorno ponderado pelo tempo: encadeia o resultado de cada dia, tirando o efeito dos aportes e retiradas
+function twr(snaps, flows, key) {
+  const days = new Map();
+  for (const s of snaps) { const v = key === "usd" ? Number(s.cripto) : Number(s.cripto) * Number(s.usd_brl); if (v > 0) days.set(Math.floor(new Date(s.taken_at).getTime() / DAY), { t: new Date(s.taken_at).getTime(), v }); }
+  const pts = [...days.values()].sort((a, b) => a.t - b.t);
+  if (pts.length < 2) return null;
+  let acc = 1, fi = 0;
+  const fl = flows.map((x) => ({ t: new Date(x.ts).getTime(), v: Number(x[key]) })).sort((a, b) => a.t - b.t);
+  while (fi < fl.length && fl[fi].t <= pts[0].t) fi++;
+  for (let i = 1; i < pts.length; i++) {
+    let contrib = 0;
+    while (fi < fl.length && fl[fi].t <= pts[i].t) { contrib -= fl[fi].v; fi++; }
+    const r = (pts[i].v - contrib) / pts[i - 1].v;
+    if (isFinite(r) && r > 0) acc *= r;
+  }
+  return { r: acc - 1, from: pts[0].t, to: pts[pts.length - 1].t };
+}
+function renderPerf() {
+  const card = $("#perf-card");
+  const flows = S.flows || [];
+  if (!flows.length) { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  const ccy = S.perfCcy || "BRL", key = ccy === "BRL" ? "brl" : "usd";
+  for (const b of $("#perf-ccy").querySelectorAll("button")) b.classList.toggle("on", b.dataset.c === ccy);
+  $("#perf-ccy").onclick = (e) => { const b = e.target.closest("[data-c]"); if (!b) return; S.perfCcy = b.dataset.c; renderPerf(); };
+  const nowUsd = rows().filter((r) => !r.flag && r.value != null).reduce((a, r) => a + r.value, 0);
+  const now = ccy === "BRL" ? (rate() ? nowUsd * rate() : null) : nowUsd;
+  if (now == null) return;
+  const inn = flows.filter((x) => Number(x[key]) < 0).reduce((a, x) => a - Number(x[key]), 0);
+  const out = flows.filter((x) => Number(x[key]) > 0).reduce((a, x) => a + Number(x[key]), 0);
+  const res = now + out - inn;
+  const ir = xirr([...flows.map((x) => ({ t: new Date(x.ts).getTime(), v: Number(x[key]) })), { t: Date.now(), v: now }]);
+  const tw = twr(S.snaps || [], flows, key);
+  const first = new Date(flows[0].ts);
+  // por ano
+  const byY = new Map();
+  for (const x of flows) {
+    const y = new Date(x.ts).getFullYear(), v = Number(x[key]);
+    const o = byY.get(y) || byY.set(y, { inn: 0, out: 0 }).get(y);
+    if (v < 0) o.inn -= v; else o.out += v;
+  }
+  const M = (v) => (S.hide ? MASK : money(v, ccy));
+  $("#perf-box").innerHTML = `
+    <div class="d-sum">
+      <div class="stat"><div class="muted small">Colocado nas criptos</div><div class="v">${M(inn)}</div><div class="sub2">desde ${first.toLocaleDateString("pt-BR", { month: "short", year: "numeric" })}</div></div>
+      <div class="stat"><div class="muted small">Tirado das criptos</div><div class="v">${M(out)}</div><div class="sub2">vendas para ${ccy === "BRL" ? "reais" : "moeda"} e saques</div></div>
+      <div class="stat"><div class="muted small">Valor hoje</div><div class="v">${M(now)}</div></div>
+      <div class="stat"><div class="muted small">Resultado total</div><div class="v ${cls(res)}">${S.hide ? MASK : sgnG(res, (v) => money(v, ccy))}</div><div class="sub2">hoje + tirado − colocado</div></div>
+      <div class="stat" title="Taxa interna de retorno: considera quando cada real entrou e saiu"><div class="muted small">Retorno ao ano (TIR)</div><div class="v ${cls(ir)}">${ir != null ? pct(ir) : "—"}</div><div class="sub2">no período todo, em ${ccy === "BRL" ? "R$" : "US$"}</div></div>
+      ${tw ? `<div class="stat" title="Retorno ponderado pelo tempo: mede a carteira sem o efeito de quanto e quando você aportou"><div class="muted small">Retorno desde ${new Date(tw.from).toLocaleDateString("pt-BR")}</div><div class="v ${cls(tw.r)}">${pct(tw.r)}</div><div class="sub2">pelas fotos diárias (sem efeito dos aportes)</div></div>` : ""}
+    </div>
+    <details class="perf-years"><summary>Aportes e retiradas por ano</summary>
+      <div class="table-wrap"><table class="assets"><tr><th>Ano</th><th>Colocado</th><th>Tirado</th><th>Saldo do ano</th></tr>
+      ${[...byY].sort((a, b) => b[0] - a[0]).map(([y, o]) => `<tr><td>${y}</td><td>${M(o.inn)}</td><td>${M(o.out)}</td><td class="${cls(o.out - o.inn)}">${S.hide ? MASK : sgnG(o.out - o.inn, (v) => money(v, ccy))}</td></tr>`).join("")}
+      </table></div></details>
+    <p class="muted small">Conta como dinheiro colocado: compras com reais (Binance e Crypto.com) e moedas que chegaram de fora das suas contas (pelo valor do dia). Como tirado: vendas para reais/dólar e moedas enviadas para terceiros. Transferências entre suas contas, rendimentos e trocas entre criptos não contam. Não inclui B3 nem renda fixa.</p>`;
+}
+
 // ------------------------------------------------------------------ render
 function renderAll() {
   renderPainel();
+  renderPerf();
   renderTargetsCard();
   renderChart();
   renderMovs();

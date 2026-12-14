@@ -445,3 +445,5 @@ label.inline select { width: auto; }
 .ir-pend li.ok::before { content: "✓"; color: var(--up, #16a34a); }
 .row-flex { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 .row-flex input { flex: 1 1 220px; min-width: 0; }
+.perf-years { margin-top: 10px; }
+.perf-years summary { cursor: pointer; font-size: 14px; }

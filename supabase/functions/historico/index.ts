@@ -106,7 +106,14 @@ async function saveTrades(userId: string, rows: any[]) {
 // ---------------------------------------------------------------- transferências entre contas próprias
 const XFER_LIVE = true;
 const ALIAS: Record<string, string> = { BTCB: "BTC", WETH: "ETH", WBTC: "BTC" };
-const norm = (x: string) => ALIAS[String(x || "").toUpperCase()] || String(x || "").toUpperCase();
+// o mesmo dólar digital com nomes diferentes (USDC.e na carteira = ARBUSDCE na Binance)
+const norm = (x: string) => {
+  const u = String(x || "").toUpperCase();
+  if (ALIAS[u]) return ALIAS[u];
+  if (/^[A-Z]*USDC(\.?E)?$/.test(u)) return "USDC";
+  if (/^[A-Z]*USDT0?$/.test(u)) return "USDT";
+  return u;
+};
 export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: any[]) {
   const T = (r: any) => new Date(r.ts).getTime();
   const H = 3600_000;
@@ -488,6 +495,16 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
     });
   }
   if (traceOn) traceOn();
+  // conversões automáticas da corretora (ex.: USDC → BUSD em 2022) aparecem como saque + depósito de dólar digital
+  // no mesmo valor: não são dinheiro entrando nem saindo
+  const drop = new Set<any>();
+  for (const f of flows) {
+    if (f.kind !== "saque" || !isStab(f.symbol) || drop.has(f)) continue;
+    const t = new Date(f.ts).getTime();
+    const g = flows.find((x) => x !== f && !drop.has(x) && x.kind === "deposito" && isStab(x.symbol) && Math.abs(new Date(x.ts).getTime() - t) < 2 * DAY && Math.abs(-x.usd - f.usd) <= Math.max(0.5, f.usd * 0.005));
+    if (g) { drop.add(f); drop.add(g); }
+  }
+  if (drop.size) { const keep = flows.filter((x) => !drop.has(x)); flows.length = 0; flows.push(...keep); }
   // o que foi para carteiras próprias e não está mais nelas saiu por algum caminho sem registro
   // (troca em DEX, gás, ponte...): sai do custo agora, para a quantidade bater com o saldo real
   const { data: hold } = await admin.from("holdings").select("symbol,amount,network").eq("user_id", userId);
