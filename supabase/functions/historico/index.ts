@@ -2,7 +2,7 @@
 // calcula o preço médio de cada ativo e grava as compras/vendas em Movimentações.
 // Incremental: cada chamada continua de onde a anterior parou.
 import { createClient } from "npm:@supabase/supabase-js@2.58.0";
-import { buildTransfers, isStab, norm, STABLE, unmatchedWalletOuts } from "./transfers.ts";
+import { buildTransfers, buildTransfersV20, isStab, norm, STABLE, unmatchedWalletOuts } from "./transfers.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -124,7 +124,7 @@ async function saveTrades(userId: string, rows: any[]) {
   }
 }
 
-async function run(userId: string, opts: { dry?: boolean; trace?: string } = {}) {
+async function run(userId: string, opts: { dry?: boolean; trace?: string; rules?: string; listFlows?: boolean } = {}) {
   const t0 = Date.now();
   try {
     const r = await runInner(userId, opts);
@@ -154,7 +154,7 @@ async function run(userId: string, opts: { dry?: boolean; trace?: string } = {})
     throw e;
   }
 }
-async function runInner(userId: string, opts: { dry?: boolean; trace?: string; noCap?: boolean; rules?: string; internal?: boolean } = {}) {
+async function runInner(userId: string, opts: { dry?: boolean; trace?: string; noCap?: boolean; rules?: string; internal?: boolean; listFlows?: boolean } = {}) {
   const t0 = Date.now();
   const v22 = opts.dry ? opts.rules !== "v21" : RULES_V22_LIVE;
   const left = () => 110_000 - (Date.now() - t0);
@@ -298,7 +298,8 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string; n
   const wtx = await readAll("movimentações das carteiras", () => admin.from("transactions").select("id,ts,direction,symbol,amount,network,wallet_id,tx_hash,counterparty")
     .eq("user_id", userId).in("direction", ["in", "out"]).not("network", "in", "(binance,cryptocom)").order("ts").order("id"));
   // XFER_LIVE: liga a regra nova no cálculo gravado (até lá, só na simulação)
-  const xfer: any = opts.dry || XFER_LIVE ? buildTransfers(moves, apiMoves, cdc, wtx, { v22 }) : { map: new Map(), apiKeep: [], stats: null, walletUsed: new Set(), ambiguous: [] };
+  const xfer: any = opts.dry && opts.rules === "v20" ? { ...buildTransfersV20(moves, apiMoves, cdc, wtx), walletUsed: new Set(), ambiguous: [] }
+    : opts.dry || XFER_LIVE ? buildTransfers(moves, apiMoves, cdc, wtx, { v22 }) : { map: new Map(), apiKeep: [], stats: null, walletUsed: new Set(), ambiguous: [] };
   rep.transferencias = xfer.stats;
   if (xfer.ambiguous.length) rep.transferencias_ambiguas = xfer.ambiguous.slice(0, 100);
   // 01 — saídas das carteiras sem destino conhecido: baixa na própria data
@@ -553,6 +554,7 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string; n
         depois: { qtd: +c.qty.toFixed(4), pm_usd: +(c.cost_usd / c.qty).toPrecision(6), pm_brl: +(c.cost_brl / c.qty).toPrecision(6) } };
     });
     if (opts.trace) { rep.rastro = trace; rep.fora_das_corretoras = Object.fromEntries(outside); }
+    if (opts.listFlows) rep.fluxos_lista = flows.map((f) => ({ ts: f.ts, k: f.kind, s: f.symbol, brl: Math.round(f.brl * 100) / 100 }));
     // fotos de fim de ano e ganhos por ano: antes × depois
     const watch = new Set(["ADA", "ETH", "DOT", "BTC", "SOL"]);
     const { data: oldY } = await admin.from("cost_basis_year").select("year,symbol,qty,cost_usd,cost_brl").eq("user_id", userId);
@@ -597,6 +599,8 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const dry = body?.dry === true; // simulação: calcula e compara, sem gravar nada
     const trace = dry && typeof body?.trace === "string" ? body.trace.toUpperCase() : undefined;
+    const rules = dry && ["v20", "v21", "v22"].includes(body?.rules) ? body.rules : undefined;
+    const listFlows = dry && body?.listFlows === true;
     if (cronSecret) {
       const { data } = await admin.from("app_config").select("value").eq("key", "cron_secret").single();
       if (!data || data.value !== cronSecret) return json({ erro: "não autorizado" }, 401);
@@ -607,7 +611,7 @@ Deno.serve(async (req) => {
       for (const u of users?.users ?? []) {
         if (!u.email || !emails.has(u.email.toLowerCase())) continue;
         const { data: w } = await admin.from("wallets").select("id").eq("user_id", u.id).eq("kind", "binance").eq("active", true).limit(1);
-        if (w?.length) out.push(await run(u.id, { dry, trace }));
+        if (w?.length) out.push(await run(u.id, { dry, trace, rules, listFlows }));
       }
       return json({ ok: true, resultado: out });
     }
@@ -616,7 +620,7 @@ Deno.serve(async (req) => {
     if (error || !u?.user) return json({ erro: "faça login" }, 401);
     const { data: ok } = await admin.from("allowed_users").select("email").ilike("email", u.user.email || "-").maybeSingle();
     if (!ok) return json({ erro: "usuário sem permissão" }, 403);
-    return json({ ok: true, ...(await run(u.user.id, { dry, trace })) });
+    return json({ ok: true, ...(await run(u.user.id, { dry, trace, rules, listFlows })) });
   } catch (e) {
     return json({ erro: String((e as Error).message || e) }, 500);
   }
