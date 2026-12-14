@@ -2189,8 +2189,17 @@ async function renderIRPend(Y, gains, stableGains) {
   // o que o último recálculo tirou por ter saído das carteiras sem registro (DEX, ponte, gás)
   try {
     const { data } = await sb.from("sync_runs").select("summary,started_at").eq("fn", "historico").eq("ok", true).order("started_at", { ascending: false }).limit(1);
-    const sr = data?.[0]?.summary?.sem_registro;
-    if (sr?.length) items.push(["info", `No último recálculo, saíram das suas carteiras por caminhos sem registro (troca em DEX, ponte, gás…) e foram baixados do custo: ${sr.map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)}`).join(", ")}. Se foram vendas, podem ter lucro a apurar à parte.`]);
+    const sm = data?.[0]?.summary || {};
+    const yOf = (ts) => new Date(new Date(ts).getTime() - 3 * 3600e3).getUTCFullYear();
+    const dated = (sm.baixas_lista || []).filter((x) => yOf(x.ts) === Y);
+    if (dated.length) {
+      const by = new Map();
+      for (const x of dated) { const o = by.get(x.ativo) || by.set(x.ativo, { q: 0, v: 0 }).get(x.ativo); o.q += x.qtd; o.v += x.valor_usd || 0; }
+      items.push(["info", `Em ${Y}, saíram das suas carteiras para destinos desconhecidos (troca em DEX, ponte, carteira não cadastrada…) e foram baixados do custo na data: ${[...by].map(([a, o]) => `${qtyFmt(o.q)} ${esc(a)} (≈ ${money(o.v, "USD")})`).join(", ")}. Se foram trocas ou vendas, contam como alienação para a Receita — confira a origem; se foram para outra carteira sua, cadastre-a e recalcule.`]);
+    }
+    const sr = sm.sem_registro;
+    if (sr?.length) items.push(["info", `Sem data identificada (saíram e não voltaram, mas não achei a saída na blockchain): ${sr.map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)}`).join(", ")}. Foram baixados do custo no último recálculo.`]);
+    if (sm.ambiguas?.length) items.push(["info", `${sm.ambiguas.length} transferência(s) entre contas suas tinham mais de um par possível (escolhi o mais próximo em horário e valor): ${sm.ambiguas.slice(0, 6).map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)} em ${new Date(x.ts).toLocaleDateString("pt-BR")}`).join(", ")}${sm.ambiguas.length > 6 ? "…" : ""}.`]);
   } catch { /* sem registro ainda */ }
   if (stableGains.length) items.push(["ok", `${stableGains.length} troca(s) envolvendo dólar digital (USDT, USDC, USDC.e…) ficaram fora do lucro: valem praticamente US$ 1 e só mudam de nome.`]);
   $("#ir-pend-sum").textContent = items.filter((i) => i[0] === "warn").length ? `${items.filter((i) => i[0] === "warn").length} para resolver` : "nada bloqueando";
