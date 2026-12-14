@@ -19,7 +19,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23f5a524'/><path d='M8 21l5-6 4 3 7-8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=26" />
+  <link rel="stylesheet" href="style.css?v=27" />
 </head>
 <body>
   <!-- Login -->
@@ -216,6 +216,10 @@
         </div>
         <div id="ir-intro"></div>
       </section>
+      <section class="card" id="ir-pend-card">
+        <div class="card-head"><h2>Pendências antes de declarar</h2><span class="muted small" id="ir-pend-sum"></span></div>
+        <div id="ir-pend"></div>
+      </section>
       <section class="card">
         <div class="card-head"><h2>Onde estão suas criptos (para o IR)</h2><span class="muted small">muda o tratamento das vendas</span></div>
         <div id="ir-regimes" class="ir-regimes"></div>
@@ -379,6 +383,6 @@
   </div>
 
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="app.js?v=43"></script>
+  <script type="module" src="app.js?v=44"></script>
 </body>
 </html>

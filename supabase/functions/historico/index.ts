@@ -104,7 +104,7 @@ async function saveTrades(userId: string, rows: any[]) {
 }
 
 // ---------------------------------------------------------------- transferências entre contas próprias
-const XFER_LIVE = false;
+const XFER_LIVE = true;
 const ALIAS: Record<string, string> = { BTCB: "BTC", WETH: "ETH", WBTC: "BTC" };
 const norm = (x: string) => ALIAS[String(x || "").toUpperCase()] || String(x || "").toUpperCase();
 export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: any[]) {
@@ -475,7 +475,7 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   // liga as movimentações à carteira Binance (se existir)
   const { data: bw } = await admin.from("wallets").select("id,label").eq("user_id", userId).eq("kind", "binance").limit(1).maybeSingle();
   for (const r of txRows) { r.wallet_id = bw?.id ?? null; r.source = bw?.label ?? "Binance"; }
-  const cb = [...pos.entries()].filter(([, p]) => p.qty > 1e-12 && p.usd > 0).map(([symbol, p]) => ({
+  const cb = [...pos.entries()].filter(([, p]) => p.qty > 1e-9 && p.usd > 0).map(([symbol, p]) => ({
     user_id: userId, symbol, qty: p.qty, cost_usd: p.usd, cost_brl: p.brl, n_ops: p.n, first_ts: p.first, last_ts: p.last, updated_at: new Date().toISOString(),
   }));
   const nowY = new Date(Date.now() - BRT).getUTCFullYear();

@@ -100,6 +100,22 @@ function dualBrl(brl, fmt = money, signed = false) {
   return `<b class="${c}">${fmt(a, S.ccy)}</b><div class="alt ${c}">${fmt(b, otherCcy())}</div>`;
 }
 const cls = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
+const sgnG = (v, f) => (v == null ? "—" : S.hide ? MASK : (v > 0 ? "+" : v < 0 ? "−" : "") + f(Math.abs(v)));
+// resultado de um ativo: em US$ pelo custo em dólar; em R$ pelo custo em reais da época (com o efeito do câmbio)
+function pnlDual(r) {
+  const u = r.pnlUsd, b = r.pnlBrl;
+  const pu = r.costUsd ? u / r.costUsd : null, pb = r.costBrl && b != null ? b / r.costBrl : null;
+  const [a, pa, ca, o, po, co] = S.ccy === "BRL" ? [b, pb, "BRL", u, pu, "USD"] : [u, pu, "USD", b, pb, "BRL"];
+  const fx = r.fxEffect != null && Math.abs(r.fxEffect) >= 0.5 ? ` · câmbio ${sgnG(r.fxEffect, (v) => money(v, "BRL"))}` : "";
+  const tip = r.fxKnown ? `Em R$: custo em reais na data de cada compra${fx}` : "Em R$: preço médio só em US$, convertido pelo dólar de hoje";
+  return `<b class="${cls(a)}">${money(a, ca)}</b><div class="alt ${cls(o)}">${money(o, co)}</div>` +
+    `<div class="nets-small" title="${tip}"><span class="${cls(pa)}">${pa != null ? pct(pa) : ""}</span>${pa != null && po != null ? ` <span class="muted">·</span> <span class="${cls(po)}">${pct(po)} ${co === "BRL" ? "R$" : "US$"}</span>` : ""}${r.avgSrc === "binance" ? ' <span class="muted">· auto</span>' : ""}${r.fxKnown ? "" : ' <span class="muted">· R$ aprox.</span>'}</div>`;
+}
+function pmDual(r) {
+  const u = r.costUsd / r.amount, b = r.costBrl != null ? r.costBrl / r.amount : null;
+  const [a, ca, o, co] = S.ccy === "BRL" ? [b, "BRL", u, "USD"] : [u, "USD", b, "BRL"];
+  return `<b>${price(a, ca)}</b><div class="alt">${price(o, co)}</div>`;
+}
 function ago(ts) {
   if (!ts) return "";
   const s = (Date.now() - new Date(ts).getTime()) / 1000;
@@ -240,22 +256,32 @@ function cryptoRows(useFilters = false) {
   return [...map.values()].map((r) => {
     const p = livePrice(r.sym, r.priceSync);
     const st = S.settings[r.sym] || {};
-    let pnlUsd = null, costUsd = null;
+    // custo em US$ e em R$: o resultado em reais usa o dólar da época de cada compra (não o de hoje)
+    let pnlUsd = null, costUsd = null, costBrl = null;
     if (st.avg_cost_usd && p != null) {
       costUsd = st.avg_cost_usd * r.amount;
+      if (st.avg_cost_brl) costBrl = st.avg_cost_brl * r.amount;
       pnlUsd = p * r.amount - costUsd;
     } else if (st.avg_cost_brl && p != null && rate()) {
-      costUsd = (st.avg_cost_brl * r.amount) / rate();
+      costBrl = st.avg_cost_brl * r.amount;
+      costUsd = costBrl / rate();
       pnlUsd = p * r.amount - costUsd;
     }
     const cb = S.cb[r.sym];
     let avgSrc = st.avg_cost_usd || st.avg_cost_brl ? "manual" : null;
     if (!avgSrc && cb && Number(cb.qty) > 0 && p != null) {
       costUsd = (Number(cb.cost_usd) / Number(cb.qty)) * r.amount;
+      costBrl = Number(cb.cost_brl) > 0 ? (Number(cb.cost_brl) / Number(cb.qty)) * r.amount : null;
       pnlUsd = p * r.amount - costUsd;
       avgSrc = "binance";
     }
-    return { ...r, price: p, value: p != null ? p * r.amount : null, ch: change24(r.sym), chP: changeP(r.sym), hidden: !!st.hidden, st, pnlUsd, costUsd, avgSrc, cb };
+    const valueBrl = p != null && rate() ? p * r.amount * rate() : null;
+    // sem custo em R$ conhecido (preço médio manual só em US$): usa o dólar de hoje e avisa
+    const fxKnown = costBrl != null;
+    if (costBrl == null && costUsd != null && rate()) costBrl = costUsd * rate();
+    const pnlBrl = costBrl != null && valueBrl != null ? valueBrl - costBrl : null;
+    const fxEffect = fxKnown && pnlBrl != null && pnlUsd != null && rate() ? pnlBrl - pnlUsd * rate() : null;
+    return { ...r, price: p, value: p != null ? p * r.amount : null, ch: change24(r.sym), chP: changeP(r.sym), hidden: !!st.hidden, st, pnlUsd, costUsd, costBrl, pnlBrl, fxKnown, fxEffect, avgSrc, cb };
   });
 }
 function manualRows() {
@@ -511,12 +537,12 @@ function renderPainel() {
       return `<tr class="click ${r.hidden ? "dim" : ""}" data-sym="${esc(r.sym)}">
         <td><div class="asset">${icon(r.sym, "crypto", r.flag)}<div><div class="sym">${esc(r.sym)}${r.flag ? ` <span class="badge warn">${r.flag}</span>` : ""}</div><div class="nets-small locs" title="${esc(netsTitle)}">${esc(nets)}</div></div></div></td>
         <td><span class="price ${flash}">${dualUsd(r.price, price)}</span></td>
-        <td class="hide-sm">${r.costUsd && r.amount ? `<span class="price">${dualUsd(r.costUsd / r.amount, price)}</span>` : '<span class="muted small">—</span>'}</td>
+        <td class="hide-sm">${r.costUsd && r.amount ? `<span class="price">${pmDual(r)}</span>` : '<span class="muted small">—</span>'}</td>
         <td><span class="pct ${cls(r.chP)}">${pct(r.chP) || '<span class="muted small">—</span>'}</span></td>
         <td class="hide-sm">${qty(r.amount)}</td>
         <td>${dualUsd(r.value)}</td>
         <td class="hide-sm">${totalC && r.value && !r.hidden ? ((r.value / totalC) * 100).toFixed(1).replace(".", ",") + "%" : ""}</td>
-        <td class="hide-sm">${r.pnlUsd != null ? `${dualUsd(r.pnlUsd, money, true)}<div class="nets-small ${cls(r.pnlUsd)}">${r.costUsd ? pct(r.pnlUsd / r.costUsd) : ""}${r.avgSrc === "binance" ? ' <span class="muted" title="Preço médio calculado pelo histórico da Binance">· Binance</span>' : ""}</div>` : '<span class="muted small">sem preço médio</span>'}</td>
+        <td class="hide-sm">${r.pnlUsd != null ? pnlDual(r) : '<span class="muted small">sem preço médio</span>'}</td>
       </tr>`;
     })
     .join("");
@@ -1812,8 +1838,8 @@ function openAsset(sym, isB3 = false) {
       ["30 dias", `<span class="${cls(changeP(sym, "30d"))}">${pct(changeP(sym, "30d")) || "—"}</span>`],
       ["Quantidade", qty(r?.amount)],
       ["Valor", `${money(r?.value, "USD")}<div class="small muted">${money(r?.value != null && rate() ? r.value * rate() : null, "BRL")}</div>`],
-      ["Preço médio" + (r?.avgSrc === "binance" ? " (Binance)" : r?.avgSrc === "manual" ? " (manual)" : ""), r?.costUsd && r?.amount ? `${price(r.costUsd / r.amount, "USD")}<div class="sub2">${price(rate() ? (r.costUsd / r.amount) * rate() : null, "BRL")}</div>` : '<span class="muted small">não informado</span>'],
-      ["Resultado", r?.pnlUsd != null ? `<span class="${cls(r.pnlUsd)}">${money(r.pnlUsd, "USD")}</span><div class="sub2 ${cls(r.pnlUsd)}">${r.costUsd ? pct(r.pnlUsd / r.costUsd) : ""}</div>` : '<span class="muted small">—</span>'],
+      ["Preço médio" + (r?.avgSrc === "binance" ? " (automático)" : r?.avgSrc === "manual" ? " (manual)" : ""), r?.costUsd && r?.amount ? `${price(r.costUsd / r.amount, "USD")}<div class="sub2">${price(r.costBrl != null ? r.costBrl / r.amount : null, "BRL")}${r.fxKnown ? "" : " (dólar de hoje)"}</div>` : '<span class="muted small">não informado</span>'],
+      ["Resultado", r?.pnlUsd != null ? `<span class="${cls(r.pnlUsd)}">${money(r.pnlUsd, "USD")} <span class="small">(${r.costUsd ? pct(r.pnlUsd / r.costUsd) : "—"})</span></span><div class="sub2 ${cls(r.pnlBrl)}">${money(r.pnlBrl, "BRL")} (${r.costBrl ? pct(r.pnlBrl / r.costBrl) : "—"})${r.fxEffect != null && Math.abs(r.fxEffect) >= 0.5 ? `<br><span class="muted">efeito do câmbio: ${sgnG(r.fxEffect, (v) => money(v, "BRL"))}</span>` : ""}</div>` : '<span class="muted small">—</span>'],
     ].map(([k, v]) => `<div class="stat"><div class="muted small">${k}</div><div class="v">${v}</div></div>`).join("");
     const cbx = S.cb[sym];
     const avgUsd = cbx && Number(cbx.qty) ? Number(cbx.cost_usd) / Number(cbx.qty) : null;
@@ -1968,6 +1994,35 @@ function irPlace(k) {
   return { place: "self", id: wid, label: w ? w.label : "Carteira", net: NET[net] || net };
 }
 let irLoaded = false;
+// lista do que falta resolver para os números do IR ficarem confiáveis
+async function renderIRPend(Y, gains, stableGains) {
+  const items = [];
+  const noCost = [...new Set(S.irNoCost || [])];
+  if (noCost.length) items.push(["warn", `Sem custo de aquisição em 31/12/${Y}: <b>${noCost.map(esc).join(", ")}</b>. Informe o preço médio em reais no detalhe do ativo (Painel → ativo → Ajustar preço médio).`]);
+  const zero = gains.filter((x) => !(Number(x.cost_brl) > 0));
+  if (zero.length) {
+    const syms = [...new Set(zero.map((x) => x.symbol))];
+    const proc = zero.reduce((a, x) => a + Number(x.proceeds_brl || 0), 0);
+    items.push(["warn", `${zero.length} venda(s)/troca(s) em ${Y} sem custo conhecido (o lucro sai igual ao valor vendido, ${brlFmt(proc)}): <b>${syms.map(esc).join(", ")}</b>. Normalmente são moedas que chegaram por depósito de fora das corretoras; confira a origem.`]);
+  }
+  // cobertura de hoje: quanto do saldo de cada moeda tem custo conhecido (só faz sentido no ano em andamento)
+  if (Y === new Date().getFullYear()) {
+    const low = rows().filter((r) => !r.hidden && r.value > 20 && r.cb && Number(r.cb.qty) > 0 && !r.st?.avg_cost_usd && !r.st?.avg_cost_brl)
+      .map((r) => ({ sym: r.sym, pct: Number(r.cb.qty) / r.amount })).filter((x) => x.pct < 0.97 || x.pct > 1.03);
+    if (low.length) items.push(["info", `Quantidade com custo conhecido diferente do saldo de hoje: ${low.map((x) => `<b>${esc(x.sym)}</b> ${Math.round(x.pct * 100)}%`).join(", ")}. O preço médio vale para o saldo todo, mas parte dele veio de um lugar sem histórico (carteira não cadastrada ou anterior ao extrato).`]);
+  }
+  // o que o último recálculo tirou por ter saído das carteiras sem registro (DEX, ponte, gás)
+  try {
+    const { data } = await sb.from("sync_runs").select("summary,started_at").eq("fn", "historico").eq("ok", true).order("started_at", { ascending: false }).limit(1);
+    const sr = data?.[0]?.summary?.sem_registro;
+    if (sr?.length) items.push(["info", `Saíram das suas carteiras por caminhos sem registro (troca em DEX, ponte, gás…) e foram baixados do custo: ${sr.map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)}`).join(", ")}. Se foram vendas, podem ter lucro a apurar à parte.`]);
+  } catch { /* sem registro ainda */ }
+  if (stableGains.length) items.push(["ok", `${stableGains.length} troca(s) envolvendo dólar digital (USDT, USDC, USDC.e…) ficaram fora do lucro: valem praticamente US$ 1 e só mudam de nome.`]);
+  $("#ir-pend-sum").textContent = items.filter((i) => i[0] === "warn").length ? `${items.filter((i) => i[0] === "warn").length} para resolver` : "nada bloqueando";
+  $("#ir-pend").innerHTML = items.length
+    ? `<ul class="ir-pend">${items.map(([k, t]) => `<li class="${k}">${t}</li>`).join("")}</ul>`
+    : '<p class="up">Nenhuma pendência encontrada para este ano.</p>';
+}
 async function renderIR() {
   if (!irLoaded) {
     $("#ir-intro").innerHTML = '<p class="muted">Carregando…</p>';
@@ -2035,6 +2090,7 @@ async function renderIR() {
     for (const it of m.values()) { it.avg = avgAt(y, it.sym); it.cost = it.avg != null ? it.avg * it.qty : null; }
     return m;
   };
+  S.irNoCost = [];
   if (!S.yearEnd) {
     $("#ir-bens").innerHTML = "";
     $("#ir-bens-note").innerHTML = "Calculando as quantidades de cada fim de ano… (abra o Painel uma vez e volte aqui se demorar)";
@@ -2071,6 +2127,7 @@ async function renderIR() {
     const tot = list.reduce((a, it) => a + (it.cost || 0), 0);
     $("#ir-bens-sum").textContent = `custo total em 31/12/${Y}: ${brlFmt(tot)}`;
     const noCost = list.filter((it) => it.cost == null).map((it) => it.sym);
+    S.irNoCost = list.filter((it) => it.cost == null && (bySym.get(it.sym) || 0) >= 0).map((it) => it.sym);
     $("#ir-bens-note").innerHTML = `<p>Um item por ativo e por local de custódia. <b>Localização (país):</b> Brasil para carteira própria; para corretora no exterior, o país da corretora. <b>CNPJ:</b> só para corretora brasileira (em branco para exterior e autocustódia). Na discriminação, copie o texto do botão.</p>`
       + (gone.length ? `<p>Itens com situação em 31/12/${Y} igual a zero: ativos que você tinha em ${Y - 1} e não tem mais naquele local.</p>` : "")
       + (noCost.length ? `<p class="err">Sem custo conhecido (vieram por depósito ou troca fora das corretoras): ${noCost.join(", ")}. Informe o preço médio em reais no detalhe do ativo (Painel → clique no ativo → Ajustar preço médio).</p>` : "")
@@ -2120,6 +2177,9 @@ async function renderIR() {
         <p class="small muted">Apurado uma vez por ano, na própria declaração (sem DARF mensal e sem a faixa de R$ 35 mil); prejuízos do ano compensam lucros. Veja no Perguntas e Respostas o item “Aplicação financeira no exterior — como declarar”.</p></div>
     </div>
     <p class="muted small">Trocas entre criptos (ex.: USDT → BTC conta como compra; ETH → BTC é venda de ETH) também são alienações para a Receita. Transferências entre suas carteiras não são. Trocas feitas direto na blockchain (DEX, PancakeSwap…) não entram nesta conta.</p>`;
+
+  // ---------------- pendências (o que conferir antes de declarar)
+  renderIRPend(Y, g, (S.irGains || []).filter((x) => yrOf(x.ts) === Y && isStableLike(x.symbol)));
 
   // ---------------- 3) Outros pontos
   const yearTx = S.txs.filter((t) => t.ts && yrOf(t.ts) === Y);
