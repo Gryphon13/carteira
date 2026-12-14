@@ -309,6 +309,15 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   const snap = (y: number) => {
     for (const [symbol, p] of pos) if (p.qty > 1e-12) yearRows.push({ user_id: userId, year: y, symbol, qty: p.qty, cost_usd: p.usd, cost_brl: p.brl });
   };
+  // saldos de hoje (corretoras e carteiras): servem para a cobertura e para não baixar moeda que ainda está nas carteiras
+  const { data: hold, error: eHold } = await admin.from("holdings").select("symbol,amount,network").eq("user_id", userId);
+  if (eHold) throw new Error(`leitura dos saldos falhou: ${eHold.message}`);
+  const bal = new Map<string, number>(), walBal = new Map<string, number>();
+  for (const h of hold ?? []) {
+    const k = norm(h.symbol), a = Number(h.amount || 0);
+    bal.set(k, (bal.get(k) || 0) + a);
+    if (!/^binance|^cryptocom/.test(h.network || "")) walBal.set(k, (walBal.get(k) || 0) + a);
+  }
   const txRows: any[] = [];
   // dinheiro que entrou e saiu das criptos (para a rentabilidade): negativo = aporte, positivo = retirada
   const flows: any[] = [];
@@ -364,7 +373,8 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
       }
     }
     if (ev.kind === "wout") {
-      const m = ev.x, k = norm(m.symbol), have = outside.get(k) || 0, q = Math.min(Number(m.amount), have);
+      // nunca baixa abaixo do que as carteiras ainda têm hoje (essa parte continua sua, com o custo de origem)
+      const m = ev.x, k = norm(m.symbol), have = outside.get(k) || 0, q = Math.min(Number(m.amount), Math.max(0, have - (walBal.get(k) || 0)));
       if (q > 1e-12) {
         outside.set(k, have - q);
         sub(k, q, m.ts);
@@ -469,14 +479,6 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
   if (drop.size) { const keep = flows.filter((x) => !drop.has(x)); flows.length = 0; flows.push(...keep); }
   // o que foi para carteiras próprias e não está mais nelas saiu por algum caminho sem registro
   // (troca em DEX, gás, ponte...): sai do custo agora, para a quantidade bater com o saldo real
-  const { data: hold, error: eHold } = await admin.from("holdings").select("symbol,amount,network").eq("user_id", userId);
-  if (eHold) throw new Error(`leitura dos saldos falhou: ${eHold.message}`);
-  const bal = new Map<string, number>(), walBal = new Map<string, number>();
-  for (const h of hold ?? []) {
-    const k = norm(h.symbol), a = Number(h.amount || 0);
-    bal.set(k, (bal.get(k) || 0) + a);
-    if (!/^binance|^cryptocom/.test(h.network || "")) walBal.set(k, (walBal.get(k) || 0) + a);
-  }
   const semRegistro: any[] = [];
   for (const [sym, q] of outside) {
     const excess = q - (walBal.get(norm(sym)) || 0);
