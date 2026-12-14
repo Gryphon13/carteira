@@ -513,7 +513,7 @@ function renderPerf() {
   const ccy = S.perfCcy || "BRL", key = ccy === "BRL" ? "brl" : "usd";
   for (const b of $("#perf-ccy").querySelectorAll("button")) b.classList.toggle("on", b.dataset.c === ccy);
   $("#perf-ccy").onclick = (e) => { const b = e.target.closest("[data-c]"); if (!b) return; S.perfCcy = b.dataset.c; renderPerf(); };
-  const nowUsd = rows().filter((r) => !r.flag && r.value != null).reduce((a, r) => a + r.value, 0);
+  const nowUsd = cryptoRows().filter((r) => !r.flag && r.value != null).reduce((a, r) => a + r.value, 0);
   const now = ccy === "BRL" ? (rate() ? nowUsd * rate() : null) : nowUsd;
   if (now == null) return;
   const inn = flows.filter((x) => Number(x[key]) < 0).reduce((a, x) => a - Number(x[key]), 0);
@@ -546,10 +546,128 @@ function renderPerf() {
     <p class="muted small">Conta como dinheiro colocado: compras com reais (Binance e Crypto.com) e moedas que chegaram de fora das suas contas (pelo valor do dia). Como tirado: vendas para reais/dólar e moedas enviadas para terceiros. Transferências entre suas contas, rendimentos e trocas entre criptos não contam. Não inclui B3 nem renda fixa.</p>`;
 }
 
+// ------------------------------------------------------------------ risco e cenários
+function renderRisk() {
+  const fx = rate();
+  if (!fx) return;
+  const cr = cryptoRows().filter((r) => !r.flag && r.value > 0);
+  const man = manualRows().filter((a) => a.valueBrl > 0);
+  const items = [
+    ...cr.map((r) => ({ k: r.sym, brl: r.value * fx, kind: r.sym === "BTC" ? "btc" : isStableLike(r.sym) ? "stable" : "alt" })),
+    ...man.map((a) => ({ k: a.symbol || a.name, brl: a.valueBrl, kind: a.kind === "b3" ? "b3" : "outro", usd: a.currency === "USD" })),
+  ];
+  const tot = items.reduce((a, x) => a + x.brl, 0);
+  if (!(tot > 0)) { $("#risk-box").innerHTML = '<p class="muted small">Sem dados ainda.</p>'; return; }
+  const by = new Map();
+  for (const x of items) by.set(x.k, (by.get(x.k) || 0) + x.brl);
+  const w = [...by].map(([k, v]) => [k, v / tot]).sort((a, b) => b[1] - a[1]);
+  const top3 = w.slice(0, 3).reduce((a, x) => a + x[1], 0);
+  let acc = 0, n80 = 0;
+  for (const [, v] of w) { acc += v; n80++; if (acc >= 0.8) break; }
+  const eff = 1 / w.reduce((a, [, v]) => a + v * v, 0);
+  const sumK = (k) => items.filter((x) => x.kind === k).reduce((a, x) => a + x.brl, 0);
+  const btc = sumK("btc"), alt = sumK("alt"), stab = sumK("stable"), b3 = sumK("b3");
+  const usdMan = items.filter((x) => x.usd).reduce((a, x) => a + x.brl, 0);
+  const sc = [
+    ["Bitcoin cai 30%", -0.3 * btc],
+    ["Altcoins caem 50%", -0.5 * alt],
+    ["Dólar sobe 15% (R$)", 0.15 * (btc + alt + stab + usdMan)],
+    ["B3 cai 20%", -0.2 * b3],
+    ["Inverno cripto: BTC −50%, alts −75%", -0.5 * btc - 0.75 * alt],
+    ["Tudo junto: BTC −30%, alts −50%, B3 −20%, dólar +15%", (btc * 0.7 + alt * 0.5 + stab) * 1.15 - (btc + alt + stab) - 0.2 * b3 + 0.15 * usdMan],
+  ];
+  // quedas: pelo patrimônio total das fotos diárias
+  let peak = 0, peakAt = null, mdd = 0, mddAt = null;
+  for (const s of S.snaps || []) {
+    const v = Number(s.total_brl);
+    if (!(v > 0)) continue;
+    if (v > peak) { peak = v; peakAt = s.taken_at; }
+    const dd = v / peak - 1;
+    if (dd < mdd) { mdd = dd; mddAt = s.taken_at; }
+  }
+  const curDd = peak ? tot / peak - 1 : null;
+  const M = (v) => (S.hide ? MASK : money(v, "BRL"));
+  const dt = (x) => (x ? new Date(x).toLocaleDateString("pt-BR") : "—");
+  $("#risk-box").innerHTML = `
+    <div class="d-sum">
+      <div class="stat"><div class="muted small">Maior posição</div><div class="v">${esc(w[0][0])} ${pct(w[0][1]).replace("+", "")}</div><div class="sub2">3 maiores: ${pct(top3).replace("+", "")}</div></div>
+      <div class="stat" title="Quantos ativos de mesmo tamanho dariam a mesma concentração (1 ÷ soma dos pesos ao quadrado)"><div class="muted small">Diversificação efetiva</div><div class="v">${eff.toFixed(1)} ativos</div><div class="sub2">${n80} ativo(s) somam 80% do patrimônio</div></div>
+      <div class="stat"><div class="muted small">Cripto no patrimônio</div><div class="v">${pct((btc + alt + stab) / tot).replace("+", "")}</div><div class="sub2">BTC ${pct(btc / tot).replace("+", "")} · alts ${pct(alt / tot).replace("+", "")} · dólar digital ${pct(stab / tot).replace("+", "")}</div></div>
+      ${peak ? `<div class="stat" title="Pelas fotos diárias do patrimônio total"><div class="muted small">Distância do pico</div><div class="v ${cls(curDd)}">${curDd > -0.0005 ? "no pico" : pct(curDd)}</div><div class="sub2">pico ${M(peak)} em ${dt(peakAt)} · pior queda ${pct(mdd)}${mddAt ? ` (${dt(mddAt)})` : ""}</div></div>` : ""}
+    </div>
+    <div class="table-wrap"><table class="assets">
+      <tr><th>Cenário</th><th>Efeito</th><th>Patrimônio ficaria</th></tr>
+      ${sc.map(([l, d]) => `<tr><td>${l}</td><td class="${cls(d)}">${S.hide ? MASK : sgnG(d, (v) => money(v, "BRL"))} <span class="small">(${pct(d / tot)})</span></td><td>${M(tot + d)}</td></tr>`).join("")}
+    </table></div>
+    <p class="muted small">Cenários instantâneos sobre o patrimônio de hoje (${M(tot)}), sem vender nada. "Pior queda" usa as fotos diárias, que começam em ${dt(S.snaps?.[0]?.taken_at)} — não inclui a queda de 2022.</p>`;
+}
+
+// ------------------------------------------------------------------ simulação: mesmo dinheiro em outros investimentos
+async function runSim() {
+  const btn = $("#sim-go");
+  btn.disabled = true; btn.textContent = "Simulando…";
+  try {
+    const flows = (S.flows || []).map((x) => ({ t: new Date(x.ts).getTime(), v: Number(x.brl) })).filter((x) => x.v).sort((a, b) => a.t - b.t);
+    if (!flows.length) throw new Error("sem aportes registrados");
+    const from = new Date(flows[0].t - 7 * DAY).toISOString().slice(0, 10);
+    const [bench, kb, kf] = await Promise.all([
+      sb.functions.invoke("quotes", { body: { bench: true, from }, region: REGION }).then((r) => r.data || {}),
+      dailyCloses("BTCUSDT", flows[0].t - 7 * DAY),
+      dailyCloses("USDTBRL", flows[0].t - 7 * DAY),
+    ]);
+    const series = (pts) => { const a = (pts || []).map((p) => [p.t * 1000, p.c]).sort((x, y) => x[0] - y[0]); return (ms) => { let lo = 0, hi = a.length - 1, r = null; while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m][0] <= ms + DAY / 2) { r = a[m][1]; lo = m + 1; } else hi = m - 1; } return r; }; };
+    const fxY = series(bench.usdbrl), sp = series(bench.sp500tr), ib = series(bench.ibov);
+    // CDI acumulado (índice)
+    const cdiPts = (bench.cdi || []).sort((a, b) => a.t - b.t);
+    let idx = 1; const cdiIdx = cdiPts.map((p) => [p.t * 1000, (idx *= 1 + p.r / 100)]);
+    const cdiAt = (ms) => { let r = 1; for (const [t, v] of cdiIdx) { if (t <= ms) r = v; else break; } return r; };
+    const btcBrl = (ms) => { const d = Math.floor(ms / DAY) * DAY, u = closeAt(kb, d), f = closeAt(kf, d); return u && f ? u * f : null; };
+    const now = Date.now();
+    const bm = [
+      ["Só Bitcoin", btcBrl],
+      ["CDI", cdiPts.length ? (ms) => cdiAt(ms) : null],
+      ["S&P 500 com dividendos (em R$)", (ms) => { const a = sp(ms), f = fxY(ms); return a && f ? a * f : null; }],
+      ["Ibovespa", ib],
+    ];
+    const res = [];
+    for (const [name, px] of bm) {
+      if (!px) { res.push({ name, err: "sem dados" }); continue; }
+      let units = 0, short = 0, miss = 0;
+      for (const f of flows) {
+        const p = px(f.t);
+        if (!p) { miss++; continue; }
+        units += -f.v / p; // aporte compra cotas; retirada vende
+        if (units < 0) { short += -units * p; units = 0; }
+      }
+      const pNow = px(now);
+      const val = pNow ? units * pNow : null;
+      const ir = val != null ? xirr([...flows, { t: now, v: val }]) : null;
+      res.push({ name, val, ir, short, miss });
+    }
+    const fxNow = rate();
+    const real = cryptoRows().filter((r) => !r.flag && r.value != null).reduce((a, r) => a + r.value, 0) * fxNow;
+    const realIr = xirr([...flows, { t: now, v: real }]);
+    const M = (v) => (S.hide ? MASK : money(v, "BRL"));
+    $("#sim-box").innerHTML = `<div class="table-wrap"><table class="assets">
+      <tr><th>Onde</th><th>Valor hoje</th><th>Diferença para a sua</th><th>Retorno ao ano (TIR)</th></tr>
+      <tr class="sim-real"><td><b>Sua carteira cripto (real)</b></td><td><b>${M(real)}</b></td><td>—</td><td class="${cls(realIr)}">${realIr != null ? pct(realIr) : "—"}</td></tr>
+      ${res.map((r) => r.err ? `<tr><td>${r.name}</td><td colspan="3" class="muted small">${r.err}</td></tr>` : `<tr><td>${r.name}${r.short > 1 ? `<div class="nets-small" title="Retiradas maiores que o saldo simulado naquele momento">retiradas acima do saldo: ${M(r.short)}</div>` : ""}</td><td>${M(r.val)}</td><td class="${cls(r.val - real)}">${S.hide ? MASK : sgnG(r.val - real, (v) => money(v, "BRL"))}</td><td class="${cls(r.ir)}">${r.ir != null ? pct(r.ir) : "—"}</td></tr>`).join("")}
+    </table></div>
+    <p class="muted small">Mesmas datas e valores em reais dos aportes e retiradas da seção Desempenho (${flows.length} movimentos desde ${new Date(flows[0].t).toLocaleDateString("pt-BR")}). Sem impostos, taxas e come-cotas — o CDI real, líquido de IR, rende menos. Não é recomendação: o passado não garante o futuro.</p>`;
+  } catch (e) {
+    $("#sim-box").innerHTML = `<p class="err">Não consegui simular: ${esc(e.message || e)}</p>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Simular de novo";
+  }
+}
+
 // ------------------------------------------------------------------ render
 function renderAll() {
   renderPainel();
   renderPerf();
+  renderRisk();
+  $("#sim-card").classList.toggle("hidden", !(S.flows || []).length);
+  $("#sim-go").onclick = runSim;
   renderTargetsCard();
   renderChart();
   renderMovs();
@@ -2104,7 +2222,7 @@ async function renderIRPend(Y, gains, stableGains) {
   }
   // cobertura de hoje: quanto do saldo de cada moeda tem custo conhecido (só faz sentido no ano em andamento)
   if (Y === new Date().getFullYear()) {
-    const low = rows().filter((r) => !r.hidden && r.value > 20 && r.cb && Number(r.cb.qty) > 0 && !r.st?.avg_cost_usd && !r.st?.avg_cost_brl)
+    const low = cryptoRows().filter((r) => !r.hidden && r.value > 20 && r.cb && Number(r.cb.qty) > 0 && !r.st?.avg_cost_usd && !r.st?.avg_cost_brl)
       .map((r) => ({ sym: r.sym, pct: Number(r.cb.qty) / r.amount })).filter((x) => x.pct < 0.97 || x.pct > 1.03);
     if (low.length) items.push(["info", `Quantidade com custo conhecido diferente do saldo de hoje: ${low.map((x) => `<b>${esc(x.sym)}</b> ${Math.round(x.pct * 100)}%`).join(", ")}. O preço médio vale para o saldo todo, mas parte dele veio de um lugar sem histórico (carteira não cadastrada ou anterior ao extrato).`]);
   }

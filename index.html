@@ -19,7 +19,7 @@
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23f5a524'/><path d='M8 21l5-6 4 3 7-8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="style.css?v=29" />
+  <link rel="stylesheet" href="style.css?v=30" />
 </head>
 <body>
   <!-- Login -->
@@ -123,6 +123,16 @@
           <div class="chart-tools"><div class="seg small" id="perf-ccy"><button data-c="BRL">R$</button><button data-c="USD">US$</button></div></div>
         </div>
         <div id="perf-box"></div>
+      </section>
+
+      <section class="card" id="risk-card">
+        <div class="card-head"><h2>Risco e cenários</h2><span class="muted small">patrimônio todo (cripto + B3 + renda fixa)</span></div>
+        <div id="risk-box"></div>
+      </section>
+
+      <section class="card hidden" id="sim-card">
+        <div class="card-head"><h2>E se o mesmo dinheiro tivesse ido para…</h2><button class="btn small" type="button" id="sim-go">Simular</button></div>
+        <div id="sim-box"><p class="muted small">Pega cada real que entrou e saiu das suas criptos, nas mesmas datas, e simula como se tivesse ido só para Bitcoin, CDI, S&amp;P 500 (com dividendos, em reais) ou Ibovespa. Toque em <b>Simular</b> (baixa os históricos, leva alguns segundos).</p></div>
       </section>
 
       <section class="card filters-card">
@@ -401,6 +411,6 @@
   </div>
 
   <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
-  <script type="module" src="app.js?v=47"></script>
+  <script type="module" src="app.js?v=48"></script>
 </body>
 </html>

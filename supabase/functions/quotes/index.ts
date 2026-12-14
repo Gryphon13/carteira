@@ -89,6 +89,26 @@ async function info(sym: string) {
   };
 }
 
+// CDI diário (Banco Central, série 12: % ao dia), em blocos de até 9 anos
+async function cdi(from: string) {
+  const out: { t: number; r: number }[] = [];
+  const fmt = (d: Date) => `${String(d.getUTCDate()).padStart(2, "0")}/${String(d.getUTCMonth() + 1).padStart(2, "0")}/${d.getUTCFullYear()}`;
+  let a = new Date(from + "T00:00:00Z");
+  const end = new Date();
+  while (a < end) {
+    const b = new Date(Math.min(end.getTime(), a.getTime() + 9 * 365 * 86400e3));
+    try {
+      const r = await fetch(`https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados?formato=json&dataInicial=${fmt(a)}&dataFinal=${fmt(b)}`);
+      if (r.ok) for (const x of await r.json()) {
+        const [d, m, y] = String(x.data).split("/");
+        out.push({ t: Date.UTC(+y, +m - 1, +d) / 1000, r: Number(String(x.valor).replace(",", ".")) });
+      }
+    } catch { /* sem CDI */ }
+    a = new Date(b.getTime() + 86400e3);
+  }
+  return out;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   const body = req.method === "POST" ? await req.json().catch(() => ({})) : {};
@@ -96,6 +116,12 @@ Deno.serve(async (req) => {
     const sym = String(body.info).trim().toUpperCase();
     if (!/^[A-Z0-9]{4,7}$/.test(sym)) return json({ info: null });
     return json({ info: await info(sym) });
+  }
+  // comparações: S&P 500 com dividendos (US$), dólar, Ibovespa e CDI
+  if (body.bench) {
+    const from = /^\d{4}-\d{2}-\d{2}$/.test(body.from || "") ? body.from : "2021-01-01";
+    const [sptr, usdbrl, ibov, cdiS] = await Promise.all([history("^SP500TR", from), history("BRL=X", from), history("^BVSP", from), cdi(from)]);
+    return json({ sp500tr: sptr.length ? sptr : await history("^GSPC", from), usdbrl, ibov, cdi: cdiS });
   }
   if (body.history) {
     const sym = String(body.history).trim().toUpperCase();
