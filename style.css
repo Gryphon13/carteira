@@ -447,3 +447,9 @@ label.inline select { width: auto; }
 .row-flex input { flex: 1 1 220px; min-width: 0; }
 .perf-years { margin-top: 10px; }
 .perf-years summary { cursor: pointer; font-size: 14px; }
+/* diário da decisão nas metas */
+.tg-diary { margin: 8px 0; }
+.tg-diary summary { cursor: pointer; font-size: 14px; }
+.tg-diary textarea { width: 100%; resize: vertical; font: inherit; }
+.tgt-diary { margin-top: 4px; padding: 6px 8px; border-left: 3px solid var(--accent, #f5a524); background: rgba(127,127,127,.06); border-radius: 4px; }
+.tgt-rev { margin-top: 4px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

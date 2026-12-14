@@ -405,7 +405,7 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
           if (rest > 1e-12) {
             const px = await usdAt(m.symbol, ts);
             if (px) add(m.symbol, rest, rest * px, rest * px * (await brlPerUsd(ts)), m.ts);
-            await flow(m.ts, ts, null, -((await mkt(m.symbol, rest, ts)) || 0), "deposito", m.symbol);
+            // veio de carteira sua (ex.: fruto de troca em DEX): já fazia parte do patrimônio, não é aporte novo
           }
           continue;
         }

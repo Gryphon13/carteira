@@ -971,6 +971,7 @@ function tgtRow(t, withSym = false) {
       ${withSym ? `<button type="button" class="link tgt-sym" data-open="${esc(t.symbol)}">${icon(t.symbol, "crypto")}<b>${esc(t.symbol)}</b></button>` : ""}
       <div class="tgt-what"><span class="tgt-kind ${buy ? "buy" : "sell"}">${buy ? "Compra" : "Venda"}</span>${isRsi ? '<span class="tgt-kind rsi">RSI</span>' : ""} ${what}
         <div class="small muted">${amount}${t.note ? ` · ${esc(t.note)}` : ""}</div>
+        ${t.thesis || t.invalidation ? `<div class="tgt-diary small">${t.thesis ? `<div><b>Tese:</b> ${esc(t.thesis)}</div>` : ""}${t.invalidation ? `<div><b>Muda se:</b> ${esc(t.invalidation)}</div>` : ""}<div class="muted">${t.horizon ? `horizonte ${{ curto: "curto", medio: "médio", longo: "longo" }[t.horizon] || esc(t.horizon)} · ` : ""}criada em ${new Date(t.created_at).toLocaleDateString("pt-BR")}${t.reviewed_at ? ` · revisada em ${new Date(t.reviewed_at).toLocaleDateString("pt-BR")}` : ""}${t.review_at ? ` · próxima revisão ${new Date(t.review_at + "T12:00").toLocaleDateString("pt-BR")}` : ""}</div>${tgtReviewDue(t) ? `<div class="tgt-rev"><span class="badge warn">hora de revisar</span> A tese ainda vale? <button type="button" class="btn small" data-tg-rev="${t.id}">Sim, continua valendo</button></div>` : ""}</div>` : ""}
       </div>
       <div class="tgt-st">${status}<div class="small muted">preço ${price(p, "USD")}</div></div>
       <div class="tgt-btns">${done ? `<button type="button" class="btn small" data-tg-re="${t.id}">Reativar</button>` : ""}<button type="button" class="btn small ghost" data-tg-del="${t.id}" title="Excluir meta">×</button></div>
@@ -1053,6 +1054,14 @@ function renderAssetTargets(sym) {
         <label>Nota<input id="tg-note" maxlength="120" placeholder="${buy ? "Ex.: aumentar posição no fundo" : "Ex.: garantir o custo de volta"}" /></label>
       </div>
       ${quick.length ? `<div class="chips tg-quick">${quick.map(([l, v]) => `<button type="button" class="chip-btn" data-tg-px="${v}">${l} · ${price(v, "USD")}</button>`).join("")}</div>` : ""}`}
+      <details class="tg-diary"><summary>Diário da decisão <span class="muted small">(opcional — por que estou fazendo isso?)</span></summary>
+        <label>Tese<textarea id="tg-thesis" rows="2" maxlength="600" placeholder="${buy ? "Ex.: acredito que o ciclo de 2027 leva BTC acima de US$ 150 mil; compro no fundo para baixar o preço médio" : "Ex.: realizar parte no topo do ciclo para recuperar o que investi"}"></textarea></label>
+        <div class="row">
+          <label>O que me faria mudar de ideia<input id="tg-inval" maxlength="300" placeholder="Ex.: perder a média de 200 semanas" /></label>
+          <label>Horizonte<select id="tg-hz"><option value="">—</option><option value="curto">Curto (até 3 meses)</option><option value="medio">Médio (3 a 12 meses)</option><option value="longo">Longo (mais de 1 ano)</option></select></label>
+          <label>Revisar em<input id="tg-rev" type="date" value="${new Date(Date.now() + 182 * DAY).toISOString().slice(0, 10)}" /></label>
+        </div>
+      </details>
       <p class="small muted" id="tg-preview"></p>
       <div class="row-btns"><button class="btn primary" type="submit">Criar meta</button></div>
       <p class="hint">${isRsi
@@ -1100,7 +1109,9 @@ function renderAssetTargets(sym) {
   };
   $("#tg-form").onsubmit = async (e) => {
     e.preventDefault();
-    const base = { user_id: S.user.id, symbol: sym, kind: buy ? "buy" : "sell", sell_pct: buy ? null : Number($("#tg-pct").value) || null, buy_usd: buy ? Number($("#tg-buy").value) || null : null, note: $("#tg-note").value.trim() || null };
+    const base = { user_id: S.user.id, symbol: sym, kind: buy ? "buy" : "sell", sell_pct: buy ? null : Number($("#tg-pct").value) || null, buy_usd: buy ? Number($("#tg-buy").value) || null : null, note: $("#tg-note").value.trim() || null,
+      thesis: $("#tg-thesis").value.trim() || null, invalidation: $("#tg-inval").value.trim() || null, horizon: $("#tg-hz").value || null,
+      review_at: $("#tg-thesis").value.trim() || $("#tg-inval").value.trim() ? $("#tg-rev").value || null : null };
     let row, label;
     if (isRsi) {
       const lvl = Number($("#tg-lvl").value), tf = $("#tg-tf").value, cond = $("#tg-cond").value;
@@ -1123,9 +1134,17 @@ function renderAssetTargets(sym) {
     renderTargetsCard();
   };
 }
+const tgtReviewDue = (t) => !!t.review_at && new Date(t.review_at + "T12:00").getTime() <= Date.now();
 async function targetAction(e) {
-  const del = e.target.closest("[data-tg-del]"), re = e.target.closest("[data-tg-re]");
-  if (del) {
+  const del = e.target.closest("[data-tg-del]"), re = e.target.closest("[data-tg-re]"), rev = e.target.closest("[data-tg-rev]");
+  if (rev) {
+    const t = S.targets.find((x) => x.id === rev.dataset.tgRev);
+    const patch = { reviewed_at: new Date().toISOString(), review_at: new Date(Date.now() + 182 * DAY).toISOString().slice(0, 10) };
+    const { error } = await sb.from("sell_targets").update(patch).eq("id", t.id);
+    if (error) { toast(`✗ ${esc(error.message)}`, "err"); return false; }
+    Object.assign(t, patch);
+    toast("✓ Revisão registrada. Próxima em 6 meses.");
+  } else if (del) {
     if (!(await confirmBox("Excluir esta meta?"))) return false;
     const { error } = await sb.from("sell_targets").delete().eq("id", del.dataset.tgDel);
     if (error) { toast(`✗ ${esc(error.message)}`, "err"); return false; }
@@ -1147,7 +1166,8 @@ function renderTargetsCard() {
   const card = $("#targets-card");
   if (!card) return;
   const recent = Date.now() - 30 * 86400e3;
-  const list = targetsOf().filter((t) => !tgtDone(t) || (t.hit_at && new Date(t.hit_at).getTime() > recent));
+  const list = targetsOf().filter((t) => !tgtDone(t) || (t.hit_at && new Date(t.hit_at).getTime() > recent) || tgtReviewDue(t));
+  const dueRev = list.filter(tgtReviewDue).length;
   card.classList.remove("hidden");
   const add = `<form id="tg-any" class="tg-any"><input id="tg-any-sym" placeholder="Ativo (ex.: BTC, SOL)" autocomplete="off" spellcheck="false" maxlength="15" /><button class="btn small" type="submit">+ Nova meta</button></form>`;
   if (!list.length) {
@@ -1162,7 +1182,7 @@ function renderTargetsCard() {
   };
   list.sort((a, b) => tgtDone(a) - tgtDone(b) || near(a) - near(b));
   const act = list.filter((t) => !tgtDone(t)).length;
-  $("#targets-sum").textContent = `${act} ativa(s)${hasNotify() ? "" : " · avisos desligados (Cadastros)"}`;
+  $("#targets-sum").textContent = `${act} ativa(s)${dueRev ? ` · ${dueRev} para revisar` : ""}${hasNotify() ? "" : " · avisos desligados (Cadastros)"}`;
   $("#targets-list").innerHTML = `<div class="tgt-list">${list.map((t) => tgtRow(t, true)).join("")}</div>${add}`;
 }
 // com o app aberto: avisa na hora (o servidor manda o celular/e-mail na próxima conferência)
