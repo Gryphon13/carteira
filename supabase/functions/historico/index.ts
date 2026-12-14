@@ -20,7 +20,7 @@ const DAY = 86_400_000;
 const START = Date.UTC(2019, 0, 1); // até onde voltar no tempo
 const XFER_LIVE = true;
 // baixas com data (2ª auditoria, item 01): só na simulação até o Fábio ver a comparação
-const DATED_LIVE = false;
+const DATED_LIVE = true;
 const QUOTES = ["USDT", "FDUSD", "USDC", "BRL", "BTC", "ETH", "BNB", "BUSD", "TUSD"];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
