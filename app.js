@@ -537,7 +537,7 @@ function renderRisk() {
   $("#risk-box").innerHTML = `
     <div class="d-sum">
       <div class="stat"><div class="muted small">Maior posição</div><div class="v">${esc(w[0][0])} ${pct(w[0][1]).replace("+", "")}</div><div class="sub2">3 maiores: ${pct(top3).replace("+", "")}</div></div>
-      <div class="stat" title="Quantos ativos de mesmo tamanho dariam a mesma concentração (1 ÷ soma dos pesos ao quadrado)"><div class="muted small">Diversificação efetiva</div><div class="v">${eff.toFixed(1)} ativos</div><div class="sub2">${n80} ativo(s) somam 80% do patrimônio</div></div>
+      <div class="stat" title="Quantos ativos de mesmo tamanho dariam a mesma concentração (1 ÷ soma dos pesos ao quadrado)"><div class="muted small">Diversificação efetiva</div><div class="v">${eff.toFixed(1).replace(".", ",")} ativos</div><div class="sub2">${n80} ativo(s) somam 80% do patrimônio</div></div>
       <div class="stat"><div class="muted small">Cripto no patrimônio</div><div class="v">${pct((btc + alt + stab) / tot).replace("+", "")}</div><div class="sub2">BTC ${pct(btc / tot).replace("+", "")} · alts ${pct(alt / tot).replace("+", "")} · dólar digital ${pct(stab / tot).replace("+", "")}</div></div>
       ${peak ? `<div class="stat" title="Pelas fotos diárias do patrimônio total"><div class="muted small">Distância do pico</div><div class="v ${cls(curDd)}">${curDd > -0.0005 ? "no pico" : pct(curDd)}</div><div class="sub2">pico ${M(peak)} em ${dt(peakAt)} · pior queda ${pct(mdd)}${mddAt ? ` (${dt(mddAt)})` : ""}</div></div>` : ""}
     </div>
@@ -2176,7 +2176,7 @@ async function renderIRPend(Y, gains, stableGains) {
   try {
     const { data } = await sb.from("sync_runs").select("summary,started_at").eq("fn", "historico").eq("ok", true).order("started_at", { ascending: false }).limit(1);
     const sr = data?.[0]?.summary?.sem_registro;
-    if (sr?.length) items.push(["info", `Saíram das suas carteiras por caminhos sem registro (troca em DEX, ponte, gás…) e foram baixados do custo: ${sr.map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)}`).join(", ")}. Se foram vendas, podem ter lucro a apurar à parte.`]);
+    if (sr?.length) items.push(["info", `No último recálculo, saíram das suas carteiras por caminhos sem registro (troca em DEX, ponte, gás…) e foram baixados do custo: ${sr.map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)}`).join(", ")}. Se foram vendas, podem ter lucro a apurar à parte.`]);
   } catch { /* sem registro ainda */ }
   if (stableGains.length) items.push(["ok", `${stableGains.length} troca(s) envolvendo dólar digital (USDT, USDC, USDC.e…) ficaram fora do lucro: valem praticamente US$ 1 e só mudam de nome.`]);
   $("#ir-pend-sum").textContent = items.filter((i) => i[0] === "warn").length ? `${items.filter((i) => i[0] === "warn").length} para resolver` : "nada bloqueando";
@@ -2235,6 +2235,8 @@ async function renderIR() {
     for (let yy = y - 1; yy >= y - 6; yy--) { const o = cb.get(`${yy}|${sym}`); if (o && Number(o.qty) > 0 && Number(o.cost_brl) > 0) return Number(o.cost_brl) / Number(o.qty); }
     const st = S.settings[sym];
     if (st?.avg_cost_brl) return Number(st.avg_cost_brl);
+    // dólar digital: custo ≈ US$ 1 pelo dólar do fim do ano
+    if (isStableLike(sym)) return brlAt(Date.UTC(y, 11, 31)) || null;
     return null;
   };
   const items = (y) => {
@@ -2653,7 +2655,7 @@ async function renderRuns() {
     ${data.map((r) => {
       const bad = (r.summary?.carteiras || []).filter((c) => !c.ok);
       const det = !r.ok ? esc(r.summary?.erro || bad.map((c) => `${c.c}: ${c.e || "erro"}`).join("; ") || "erro") : r.fn === "historico" ? `${r.summary?.alienacoes ?? "—"} vendas/trocas · ${r.summary?.transferencias ? r.summary.transferencias.para_carteira + r.summary.transferencias.da_carteira + r.summary.transferencias.entre_corretoras + " transferências entre contas suas" : ""}` : `${(r.summary?.carteiras || []).length} carteira(s)`;
-      return `<tr><td>${new Date(r.started_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td>${nm[r.fn] || r.fn}</td><td><span class="${r.ok ? "up" : "down"}">${r.ok ? "ok" : "falhou"}</span><div class="nets-small">${det}</div></td><td class="hide-sm">${r.ms != null ? (r.ms / 1000).toFixed(1) + " s" : "—"}</td></tr>`;
+      return `<tr><td>${new Date(r.started_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td>${nm[r.fn] || r.fn}</td><td><span class="${r.ok ? "up" : "down"}">${r.ok ? "ok" : "falhou"}</span><div class="nets-small">${det}</div></td><td class="hide-sm">${r.ms != null ? (r.ms / 1000).toFixed(1).replace(".", ",") + " s" : "—"}</td></tr>`;
     }).join("")}</table></div>`;
 }
 function renderCadastros() {
