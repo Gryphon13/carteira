@@ -73,7 +73,7 @@ async function syncUser(userId: string, onlyWallet?: string) {
   const t0 = Date.now();
   try {
     const r = await syncUserInner(userId, onlyWallet);
-    await admin.from("sync_runs").insert({ user_id: userId, fn: "sync", ms: Date.now() - t0, ok: !r.carteiras.some((c: any) => c.ok === false),
+    await admin.from("sync_runs").insert({ user_id: userId, fn: "sync", ms: Date.now() - t0, ok: !r.carteiras.some((c: any) => c.ok === false || c.aviso),
       summary: { carteiras: r.carteiras.map((c: any) => ({ c: c.carteira, ok: c.ok !== false, e: c.erro ?? c.aviso ?? undefined })), total_usd: r.total_usd, so: onlyWallet ?? undefined } });
     return r;
   } catch (e) {
@@ -136,6 +136,12 @@ async function syncUserInner(userId: string, onlyWallet?: string) {
         value_usd: value,
       };
     });
+    // redes que não puderam ser lidas agora: mantém as linhas anteriores delas
+    if (r.partial?.length) {
+      const { data: prev, error: ePrev } = await admin.from("holdings").select("*").eq("wallet_id", w.id).in("network", r.partial);
+      if (ePrev) { report.push({ carteira: w.label, ok: false, erro: `saldo anterior: ${ePrev.message}`, ms }); continue; }
+      for (const h of prev ?? []) { const { id, updated_at, ...keep } = h; rows.push(keep); }
+    }
     if (r.meta) await admin.from("wallets").update({ meta: r.meta }).eq("id", w.id);
     // apaga e grava o saldo da carteira na mesma transação: se der erro, fica o saldo anterior
     const { error: e1 } = await admin.rpc("replace_holdings", { p_wallet: w.id, p_rows: rows });
@@ -148,7 +154,8 @@ async function syncUserInner(userId: string, onlyWallet?: string) {
       });
       if (e2) { report.push({ carteira: w.label, aviso: `movimentações: ${e2.message}` }); break; }
     }
-    report.push({ carteira: w.label, ok: true, ativos: rows.length, movimentacoes: txs.length, ms });
+    report.push({ carteira: w.label, ok: true, ativos: rows.length, movimentacoes: txs.length, ms,
+      ...(r.partial?.length ? { aviso: `não consegui ler ${r.partial.join(", ")} agora: mantive o saldo anterior dessa parte` } : {}) });
   }
 
   // Carteiras desativadas saem do patrimônio

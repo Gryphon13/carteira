@@ -22,7 +22,8 @@ export type Tx = {
   counterparty?: string | null;
   url?: string | null;
 };
-export type Result = { holdings: Holding[]; txs: Tx[]; meta?: any };
+// partial: redes cujo saldo não pôde ser lido agora (o servidor mantém o saldo anterior delas)
+export type Result = { holdings: Holding[]; txs: Tx[]; meta?: any; partial?: string[] };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -489,12 +490,18 @@ export async function binance(): Promise<Result> {
   };
   const acc = await signed("/api/v3/account", { omitZeroBalances: "true" });
   for (const b of acc.balances ?? []) add("binance-spot", b.asset, Number(b.free) + Number(b.locked));
-  const fund = await signed("/sapi/v1/asset/get-funding-asset", {}, "POST").catch(() => []);
+  // Funding e Earn: se a consulta falhar, NÃO vira saldo zero — a rede entra em "partial" e o saldo anterior fica
+  const partial: string[] = [];
+  const fund = await signed("/sapi/v1/asset/get-funding-asset", {}, "POST").catch(() => null);
+  if (fund == null) partial.push("binance-funding");
   for (const b of fund ?? []) add("binance-funding", b.asset, Number(b.free) + Number(b.locked) + Number(b.freeze || 0));
-  const flex = await signed("/sapi/v1/simple-earn/flexible/position", { size: 100 }).catch(() => ({ rows: [] }));
-  for (const r of flex.rows ?? []) add("binance-earn", r.asset, Number(r.totalAmount));
-  const locked = await signed("/sapi/v1/simple-earn/locked/position", { size: 100 }).catch(() => ({ rows: [] }));
-  for (const r of locked.rows ?? []) add("binance-earn", r.asset, Number(r.amount));
+  const flex = await signed("/sapi/v1/simple-earn/flexible/position", { size: 100 }).catch(() => null);
+  const locked = await signed("/sapi/v1/simple-earn/locked/position", { size: 100 }).catch(() => null);
+  if (flex == null || locked == null) partial.push("binance-earn");
+  else {
+    for (const r of flex.rows ?? []) add("binance-earn", r.asset, Number(r.totalAmount));
+    for (const r of locked.rows ?? []) add("binance-earn", r.asset, Number(r.amount));
+  }
 
   const txs: Tx[] = [];
   const dep = await signed("/sapi/v1/capital/deposit/hisrec", { limit: 100 }).catch(() => []);
@@ -525,7 +532,7 @@ export async function binance(): Promise<Result> {
       url: null,
     });
   }
-  return { holdings, txs };
+  return { holdings, txs, partial };
 }
 
 // ---------------------------------------------------------------- Preços

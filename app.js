@@ -2654,8 +2654,9 @@ async function renderRuns() {
     <tr><th>Quando</th><th>O quê</th><th>Resultado</th><th class="hide-sm">Tempo</th></tr>
     ${data.map((r) => {
       const bad = (r.summary?.carteiras || []).filter((c) => !c.ok);
-      const det = !r.ok ? esc(r.summary?.erro || bad.map((c) => `${c.c}: ${c.e || "erro"}`).join("; ") || "erro") : r.fn === "historico" ? `${r.summary?.alienacoes ?? "—"} vendas/trocas · ${r.summary?.transferencias ? r.summary.transferencias.para_carteira + r.summary.transferencias.da_carteira + r.summary.transferencias.entre_corretoras + " transferências entre contas suas" : ""}` : `${(r.summary?.carteiras || []).length} carteira(s)`;
-      return `<tr><td>${new Date(r.started_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td>${nm[r.fn] || r.fn}</td><td><span class="${r.ok ? "up" : "down"}">${r.ok ? "ok" : "falhou"}</span><div class="nets-small">${det}</div></td><td class="hide-sm">${r.ms != null ? (r.ms / 1000).toFixed(1).replace(".", ",") + " s" : "—"}</td></tr>`;
+      const warn = (r.summary?.carteiras || []).filter((c) => c.ok && c.e);
+      const det = !r.ok ? esc(r.summary?.erro || [...bad, ...warn].map((c) => `${c.c}: ${c.e || "erro"}`).join("; ") || "erro") : r.fn === "historico" ? `${r.summary?.alienacoes ?? "—"} vendas/trocas · ${r.summary?.transferencias ? r.summary.transferencias.para_carteira + r.summary.transferencias.da_carteira + r.summary.transferencias.entre_corretoras + " transferências entre contas suas" : ""}` : `${(r.summary?.carteiras || []).length} carteira(s)`;
+      return `<tr><td>${new Date(r.started_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td>${nm[r.fn] || r.fn}</td><td><span class="${r.ok ? "up" : "down"}">${r.ok ? "ok" : warn.length && !bad.length ? "parcial" : "falhou"}</span><div class="nets-small">${det}</div></td><td class="hide-sm">${r.ms != null ? (r.ms / 1000).toFixed(1).replace(".", ",") + " s" : "—"}</td></tr>`;
     }).join("")}</table></div>`;
 }
 function renderCadastros() {
@@ -2804,6 +2805,8 @@ async function runSync(walletId, wbtn) {
     wait.remove();
     if (errs.length) toast(`<b>${errs.length} carteira(s) com problema</b>${errs.map((c) => `<div>✗ ${esc(c.carteira)}: ${esc(c.erro)}</div>`).join("")}`, "err", 15000);
     else toast(`✓ <b>Saldos atualizados</b> (${(data.carteiras || []).length} carteira(s)).`, "ok");
+    const warns = (data.carteiras || []).filter((c) => c.aviso);
+    if (warns.length) toast(`<b>Leitura incompleta</b>${warns.map((c) => `<div>⚠ ${esc(c.carteira)}: ${esc(c.aviso)}</div>`).join("")}`, "err", 15000);
     await loadAll();
     if (!S.bkNag && Date.now() - bkLast() > 30 * DAY) { S.bkNag = true; toast("💾 Faz tempo que você não baixa um <b>backup</b> dos dados. Está em <b>Cadastros → Backup dos seus dados</b>.", "ok", 12000); }
     // compras e vendas da Binance vêm por outra consulta (mais lenta): roda em segundo plano

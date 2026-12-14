@@ -1,51 +1,101 @@
 // Regras puras (sem banco nem rede), usadas pela função e pelos testes.
-export const STABLE = new Set(["USDT", "USDC", "FDUSD", "BUSD", "DAI", "TUSD", "USDP", "USD1", "USDE", "PYUSD"]);
-// variantes de dólar digital (USDC.e de pontes, USDT0 etc.) contam como dólar: custo = valor em US$
-export const isStab = (a: string) => STABLE.has(a) || /^[A-Z]*USDC(E)?$|^[A-Z]*USDT0?$|^USDC\.E$/.test(String(a || "").toUpperCase());
-// ---------------------------------------------------------------- transferências entre contas próprias
-export const ALIAS: Record<string, string> = { BTCB: "BTC", WETH: "ETH", WBTC: "BTC" };
-// o mesmo dólar digital com nomes diferentes (USDC.e na carteira = ARBUSDCE na Binance)
-export const norm = (x: string) => {
-  const u = String(x || "").toUpperCase();
-  if (ALIAS[u]) return ALIAS[u];
-  if (/^[A-Z]*USDC(\.?E)?$/.test(u)) return "USDC";
-  if (/^[A-Z]*USDT0?$/.test(u)) return "USDT";
-  return u;
-};
+import { STABLE_LIST, isStab, norm, ALIAS, isStakingPool } from "../../../regras.js";
+export { isStab, norm, ALIAS, isStakingPool };
+export const STABLE = new Set<string>(STABLE_LIST);
+
+const H = 3600_000;
+const T = (r: any) => new Date(r.ts).getTime();
+// o valor que chega pode ser menor (taxa), nunca maior; até 10% de taxa
+export const fits = (sent: number, got: number) => got <= sent * 1.0005 + 1e-9 && got >= sent * 0.9;
+// nota de um par (menor é melhor): 1 ponto por hora de diferença + 0,5 ponto por 1% de taxa
+export const pairScore = (dtMs: number, sent: number, got: number) => Math.abs(dtMs) / H + 50 * (1 - got / sent);
+
+type X = { r: any; venue: string; dir: string; sym: string; amt: number; t: number; wallet?: string; net?: string };
+type Pair = { from: X; to: X; kind: "x2x" | "toWallet" | "fromWallet" | "w2w"; s: number };
+
 export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: any[]) {
-  const T = (r: any) => new Date(r.ts).getTime();
-  const H = 3600_000;
-  // saques/depósitos da API que já estão no extrato (CSV) não contam duas vezes
+  // 04 — saque/depósito da API que já está no extrato (CSV): cada linha do extrato cobre UMA linha da API
   const csvX = moves.filter((m) => /^csv-(in|out)-/.test(m.tx_hash || ""));
-  const apiKeep = apiMoves.filter((a) => !csvX.some((c) => c.direction === a.direction && norm(c.symbol) === norm(a.symbol) &&
-    Math.abs(Number(c.amount) - Number(a.amount)) <= Math.max(1e-9, Number(a.amount) * 0.002) && Math.abs(T(c) - T(a)) < 2 * H));
-  type X = { r: any; venue: string; dir: string; sym: string; amt: number; t: number };
+  const usedCsv = new Set<any>();
+  const apiKeep: any[] = [];
+  for (const a of [...apiMoves].sort((x, y) => T(x) - T(y))) {
+    const c = csvX
+      .filter((c) => !usedCsv.has(c) && c.direction === a.direction && norm(c.symbol) === norm(a.symbol) &&
+        Math.abs(Number(c.amount) - Number(a.amount)) <= Math.max(1e-9, Number(a.amount) * 0.002) && Math.abs(T(c) - T(a)) < 2 * H)
+      .sort((x, y) => Math.abs(T(x) - T(a)) - Math.abs(T(y) - T(a)))[0];
+    if (c) usedCsv.add(c); else apiKeep.push(a);
+  }
   const ex: X[] = [
     ...csvX.map((r) => ({ r, venue: "binance", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })),
     ...apiKeep.map((r) => ({ r, venue: "binance", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })),
     ...cdc.filter((r) => r.symbol !== "BRL" && ((r.direction === "in" && /Deposit/i.test(r.counterparty || "")) || (r.direction === "out" && /Withdraw/i.test(r.counterparty || ""))))
       .map((r) => ({ r, venue: "cryptocom", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })),
   ].filter((x) => x.amt > 0);
-  const wl = wtx.map((r) => ({ r, dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r) })).filter((x) => x.amt > 0);
+  const wl: X[] = wtx.map((r) => ({ r, venue: "wallet", dir: r.direction, sym: norm(r.symbol), amt: Number(r.amount), t: T(r), wallet: r.wallet_id, net: r.network }))
+    .filter((x) => x.amt > 0);
+
+  // 03 — todos os candidatos de todos os lados, com nota; depois escolhe os melhores pares sem repetir ninguém
+  const pairs: Pair[] = [];
+  const bySym = (list: X[], dir: string) => {
+    const m = new Map<string, X[]>();
+    for (const x of list) if (x.dir === dir) (m.get(x.sym) || m.set(x.sym, []).get(x.sym)!).push(x);
+    return m;
+  };
+  const exIn = bySym(ex, "in"), wIn = bySym(wl, "in");
+  const win = (from: X, to: X) => to.t - from.t >= -H && to.t - from.t <= 24 * H;
+  const add = (from: X, to: X, kind: Pair["kind"]) => {
+    if (win(from, to) && fits(from.amt, to.amt)) pairs.push({ from, to, kind, s: pairScore(to.t - from.t, from.amt, to.amt) });
+  };
+  for (const o of ex.filter((x) => x.dir === "out")) {
+    for (const i of exIn.get(o.sym) || []) if (i.venue !== o.venue) add(o, i, "x2x");
+    for (const w of wIn.get(o.sym) || []) add(o, w, "toWallet");
+  }
+  for (const o of wl.filter((x) => x.dir === "out")) {
+    for (const i of exIn.get(o.sym) || []) add(o, i, "fromWallet");
+    // entre carteiras suas (ou a mesma carteira em outra rede, por ponte)
+    for (const w of wIn.get(o.sym) || []) if (w.r !== o.r && (w.wallet !== o.wallet || w.net !== o.net)) add(o, w, "w2w");
+  }
+  pairs.sort((a, b) => a.s - b.s);
   const used = new Set<any>();
   const map = new Map<any, { kind: "toWallet" | "fromWallet" | "x2x" | "skip"; recv: number }>();
-  const stats = { para_carteira: 0, da_carteira: 0, entre_corretoras: 0 };
-  // o valor que chega pode ser menor (taxa), nunca maior; até 10% de taxa
-  const fits = (sent: number, got: number) => got <= sent * 1.0005 + 1e-9 && got >= sent * 0.9;
-  const best = <C extends { t: number; r: any }>(c: C[], t0: number) => c.sort((a, b) => Math.abs(a.t - t0) - Math.abs(b.t - t0))[0];
-  for (const o of ex.filter((x) => x.dir === "out")) {
-    // corretora → outra corretora
-    const e2 = best(ex.filter((x) => x.dir === "in" && x.venue !== o.venue && !used.has(x.r) && x.sym === o.sym && fits(o.amt, x.amt) && x.t >= o.t - H && x.t <= o.t + 24 * H), o.t);
-    if (e2) { used.add(e2.r); map.set(o.r, { kind: "x2x", recv: e2.amt }); map.set(e2.r, { kind: "skip", recv: e2.amt }); stats.entre_corretoras++; continue; }
-    // corretora → carteira própria
-    const w = best(wl.filter((x) => x.dir === "in" && !used.has(x.r) && x.sym === o.sym && fits(o.amt, x.amt) && x.t >= o.t - H && x.t <= o.t + 24 * H), o.t);
-    if (w) { used.add(w.r); map.set(o.r, { kind: "toWallet", recv: w.amt }); stats.para_carteira++; }
+  const walletUsed = new Set<any>();
+  const stats = { para_carteira: 0, da_carteira: 0, entre_corretoras: 0, entre_carteiras: 0, ambiguas: 0 };
+  const chosen: Pair[] = [];
+  for (const p of pairs) {
+    if (used.has(p.from.r) || used.has(p.to.r)) continue;
+    used.add(p.from.r); used.add(p.to.r);
+    chosen.push(p);
+    if (p.kind === "x2x") { map.set(p.from.r, { kind: "x2x", recv: p.to.amt }); map.set(p.to.r, { kind: "skip", recv: p.to.amt }); stats.entre_corretoras++; }
+    else if (p.kind === "toWallet") { map.set(p.from.r, { kind: "toWallet", recv: p.to.amt }); walletUsed.add(p.to.r); stats.para_carteira++; }
+    else if (p.kind === "fromWallet") { map.set(p.to.r, { kind: "fromWallet", recv: p.to.amt }); walletUsed.add(p.from.r); stats.da_carteira++; }
+    else { walletUsed.add(p.from.r); walletUsed.add(p.to.r); stats.entre_carteiras++; }
   }
-  for (const i of ex.filter((x) => x.dir === "in" && !map.has(x.r))) {
-    // carteira própria → corretora
-    const w = best(wl.filter((x) => x.dir === "out" && !used.has(x.r) && x.sym === i.sym && fits(x.amt, i.amt) && x.t >= i.t - 24 * H && x.t <= i.t + H), i.t);
-    if (w) { used.add(w.r); map.set(i.r, { kind: "fromWallet", recv: i.amt }); stats.da_carteira++; }
+  // ambíguas: havia outro candidato quase tão bom (até 1 ponto de diferença) para a mesma ponta
+  const ambiguous: any[] = [];
+  for (const c of chosen) {
+    const rivals = pairs.filter((p) => p !== c && (p.from === c.from || p.to === c.to) && p.s <= c.s + 1).length;
+    if (rivals) {
+      stats.ambiguas++;
+      ambiguous.push({ ts: c.from.r.ts, ativo: c.from.sym, qtd: c.from.amt, tipo: c.kind, outros: rivals });
+    }
   }
-  return { map, apiKeep, stats };
+  return { map, apiKeep, stats, walletUsed, ambiguous };
 }
 
+// saídas das suas carteiras que não casaram com nada: viram baixa na data (exceto staking que volta)
+export function unmatchedWalletOuts(wtx: any[], walletUsed: Set<any>) {
+  const free = wtx.filter((r) => !walletUsed.has(r) && Number(r.amount) > 0);
+  const ins = free.filter((r) => r.direction === "in");
+  const backUsed = new Set<any>();
+  const out: any[] = [];
+  for (const r of free.filter((r) => r.direction === "out")) {
+    if (isStab(r.symbol)) continue;
+    if (isStakingPool(r.counterparty)) continue;
+    // enviou e depois recebeu de volta do mesmo endereço (staking, empréstimo): não é venda
+    const back = ins.find((i) => !backUsed.has(i) && i.counterparty && i.counterparty === r.counterparty && norm(i.symbol) === norm(r.symbol) &&
+      T(i) > T(r) && Number(i.amount) >= Number(r.amount) * 0.9);
+    if (back) { backUsed.add(back); continue; }
+    out.push(r);
+  }
+  return out;
+}
