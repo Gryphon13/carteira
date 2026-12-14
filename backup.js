@@ -36,10 +36,14 @@ export async function encryptBackup(obj, pass) {
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await keyFrom(pass, salt, "encrypt"), enc.encode(JSON.stringify(obj))));
   return JSON.stringify({ app: "carteira", cifrado: "AES-256-GCM/PBKDF2-SHA256", iteracoes: BK_ITER, salt: b64(salt), iv: b64(iv), dados: b64(ct) });
 }
-// abre um arquivo de backup (cifrado ou não) e confere cada tabela contra o manifesto
+// abre um arquivo de backup (cifrado ou não) e responde três perguntas separadas:
+//  íntegro  — cada tabela bate com a própria impressão digital do manifesto (pega corrupção; contra alteração proposital, só a senha protege)
+//  completo — o arquivo tem todas as tabelas que a versão dele deveria ter, e o manifesto não lista tabela ausente
+//  (igual ao banco — comparado fora daqui, pela tela)
 export async function openBackup(text, pass) {
   let obj = JSON.parse(text);
-  if (obj.cifrado) {
+  const cifrado = !!obj.cifrado;
+  if (cifrado) {
     if (!pass) throw new Error("este backup tem senha");
     let plain;
     try {
@@ -54,5 +58,9 @@ export async function openBackup(text, pass) {
     const h = await tableHash(rows);
     conferencia.push({ tabela: t, linhas: rows.length, ok: m ? m.linhas === rows.length && m.sha256 === h : null });
   }
-  return { backup: obj, conferencia };
+  // completude: versão 2 deve ter exatamente as tabelas de BK_TABLES
+  const esperadas = obj.versao >= 2 ? Object.keys(BK_TABLES) : Object.keys(obj.tabelas);
+  const faltando = [...new Set([...esperadas, ...Object.keys(obj.manifesto || {})])].filter((t) => !(t in obj.tabelas));
+  const integro = conferencia.every((c) => c.ok === true);
+  return { backup: obj, conferencia, cifrado, integro, completo: faltando.length === 0, faltando };
 }

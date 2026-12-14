@@ -1,7 +1,7 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
-import { xirr, twr, pnlFor, DAY_MS } from "./calc.js?v=2";
+import { xirr, twr, pnlFor, DAY_MS } from "./calc.js?v=3";
 import { isStab } from "./regras.js?v=1";
-import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=1";
+import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=2";
 
 // Endereço e chave pública do projeto (a chave pública é feita para ficar no navegador;
 // quem protege os dados são as regras de acesso do banco).
@@ -486,7 +486,7 @@ function renderPerf() {
       <div class="stat"><div class="muted small">Valor hoje</div><div class="v">${M(now)}</div></div>
       <div class="stat"><div class="muted small">Resultado total</div><div class="v ${cls(res)}">${S.hide ? MASK : sgnG(res, (v) => money(v, ccy))}</div><div class="sub2">hoje + tirado − colocado</div></div>
       <div class="stat" title="Taxa interna de retorno: considera quando cada real entrou e saiu"><div class="muted small">Retorno ao ano (TIR)</div><div class="v ${cls(ir)}">${ir != null ? pct(ir) : "—"}</div><div class="sub2">no período todo, em ${ccy === "BRL" ? "R$" : "US$"}</div></div>
-      ${tw ? `<div class="stat" title="Retorno ponderado pelo tempo: mede a carteira sem o efeito de quanto e quando você aportou"><div class="muted small">Retorno desde ${new Date(tw.from).toLocaleDateString("pt-BR")}</div><div class="v ${cls(tw.r)}">${pct(tw.r)}</div><div class="sub2">pelas fotos diárias (sem efeito dos aportes)${tw.bad ? ` · <span class="err">${tw.bad} intervalo(s) inconsistente(s)</span>` : ""}</div></div>` : ""}
+      ${tw ? `<div class="stat" title="Retorno ponderado pelo tempo: mede a carteira sem o efeito de quanto e quando você aportou"><div class="muted small">Retorno desde ${new Date(tw.from).toLocaleDateString("pt-BR")}</div><div class="v ${cls(tw.r)}">${pct(tw.r)}</div><div class="sub2">pelas fotos diárias (sem efeito dos aportes)${tw.bad ? ` · <span class="err">${tw.bad} intervalo(s) inconsistente(s)</span>` : ""}${tw.missing ? ` · <span class="err">${tw.missing} foto(s) sem dado ignorada(s)</span>` : ""}</div></div>` : ""}
     </div>
     <details class="perf-years"><summary>Aportes e retiradas por ano</summary>
       <div class="table-wrap"><table class="assets"><tr><th>Ano</th><th>Colocado</th><th>Tirado</th><th>Saldo do ano</th></tr>
@@ -2649,7 +2649,7 @@ async function doBackup() {
     name += pass ? "-protegido.json" : ".json";
     // confere o próprio arquivo antes de entregar (abre, decifra e compara as impressões digitais)
     const chk = await openBackup(text, pass);
-    if (chk.conferencia.some((c) => c.ok !== true)) throw new Error("o arquivo gerado não passou na conferência");
+    if (!chk.integro || !chk.completo) throw new Error("o arquivo gerado não passou na conferência");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([text], { type: "application/json" }));
     a.download = name;
@@ -2672,18 +2672,25 @@ async function checkBackup() {
   if (!f) { out.innerHTML = '<p class="err small">Escolha o arquivo do backup.</p>'; return; }
   out.innerHTML = '<p class="muted small">Conferindo…</p>';
   try {
-    const { backup, conferencia } = await openBackup(await f.text(), $("#bk-pass2").value);
+    const { backup, conferencia, cifrado, integro, completo, faltando } = await openBackup(await f.text(), $("#bk-pass2").value);
     $("#bk-pass2").value = "";
     const now = {};
-    for (const t of Object.keys(backup.tabelas)) {
+    for (const t of new Set([...Object.keys(backup.tabelas), ...faltando])) {
       if (!BK_TABLES[t]) continue;
       const { count } = await sb.from(t).select("*", { count: "exact", head: true });
       now[t] = count;
     }
-    const bad = conferencia.filter((c) => c.ok === false).length, old = conferencia.filter((c) => c.ok == null).length;
-    out.innerHTML = `<p class="${bad ? "err" : "up"} small">${bad ? `✗ ${bad} tabela(s) não batem com o manifesto — arquivo alterado ou corrompido.` : `✓ Arquivo íntegro${old ? ` (${old} tabela(s) sem manifesto: backup antigo)` : ""}.`} Gerado em ${new Date(backup.gerado_em).toLocaleString("pt-BR")}.</p>
-      <div class="table-wrap"><table class="assets"><tr><th>Tabela</th><th>No arquivo</th><th>No banco agora</th><th>Conferência</th></tr>
-      ${conferencia.map((c) => `<tr><td>${esc(c.tabela)}</td><td>${c.linhas.toLocaleString("pt-BR")}</td><td>${now[c.tabela] != null ? now[c.tabela].toLocaleString("pt-BR") : "—"}</td><td>${c.ok === true ? '<span class="up">ok</span>' : c.ok === false ? '<span class="down">diferente</span>' : '<span class="muted">sem manifesto</span>'}</td></tr>`).join("")}
+    const igual = conferencia.every((c) => now[c.tabela] == null || now[c.tabela] === c.linhas) && !faltando.length;
+    const line = (ok, yes, no) => `<li class="${ok ? "up" : "err"}">${ok ? "✓" : "✗"} ${ok ? yes : no}</li>`;
+    out.innerHTML = `<ul class="bk-verdict">
+        ${line(integro, "Íntegro: cada tabela bate com a impressão digital registrada.", `Não íntegro: ${conferencia.filter((c) => c.ok !== true).map((c) => esc(c.tabela)).join(", ")} não bate(m) com o manifesto.`)}
+        ${line(completo, "Completo: todas as tabelas da versão estão no arquivo.", `Incompleto: falta(m) ${faltando.map(esc).join(", ")}.`)}
+        <li class="muted">${igual ? "= Mesmas quantidades do banco agora." : "≠ Quantidades diferentes do banco agora (normal se o backup é de outro dia)."}</li>
+        <li class="muted small">${cifrado ? "Protegido por senha: qualquer alteração no arquivo impede abrir." : "Sem senha: a conferência pega corrupção acidental, mas alguém poderia alterar dados e manifesto juntos."}</li>
+      </ul>
+      <p class="muted small">Gerado em ${new Date(backup.gerado_em).toLocaleString("pt-BR")}.</p>
+      <div class="table-wrap"><table class="assets"><tr><th>Tabela</th><th>No arquivo</th><th>No banco agora</th><th>Impressão digital</th></tr>
+      ${[...conferencia, ...faltando.map((t) => ({ tabela: t, linhas: null, ok: "falta" }))].map((c) => `<tr><td>${esc(c.tabela)}</td><td>${c.linhas != null ? c.linhas.toLocaleString("pt-BR") : '<span class="down">ausente</span>'}</td><td>${now[c.tabela] != null ? now[c.tabela].toLocaleString("pt-BR") : "—"}</td><td>${c.ok === true ? '<span class="up">ok</span>' : c.ok === false ? '<span class="down">diferente</span>' : c.ok === "falta" ? '<span class="down">falta</span>' : '<span class="muted">sem manifesto</span>'}</td></tr>`).join("")}
       </table></div>`;
   } catch (e) {
     out.innerHTML = `<p class="err small">✗ ${esc(e.message || e)}</p>`;
@@ -2697,9 +2704,9 @@ async function renderRuns() {
     <tr><th>Quando</th><th>O quê</th><th>Resultado</th><th class="hide-sm">Tempo</th></tr>
     ${data.map((r) => {
       const bad = (r.summary?.carteiras || []).filter((c) => !c.ok);
-      const warn = (r.summary?.carteiras || []).filter((c) => c.ok && c.e);
-      const det = !r.ok ? esc(r.summary?.erro || [...bad, ...warn].map((c) => `${c.c}: ${c.e || "erro"}`).join("; ") || "erro") : r.fn === "historico" ? `${r.summary?.alienacoes ?? "—"} vendas/trocas · ${r.summary?.transferencias ? r.summary.transferencias.para_carteira + r.summary.transferencias.da_carteira + r.summary.transferencias.entre_corretoras + " transferências entre contas suas" : ""}` : `${(r.summary?.carteiras || []).length} carteira(s)`;
-      return `<tr><td>${new Date(r.started_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td>${nm[r.fn] || r.fn}</td><td><span class="${r.ok ? "up" : "down"}">${r.ok ? "ok" : warn.length && !bad.length ? "parcial" : "falhou"}</span><div class="nets-small">${det}</div></td><td class="hide-sm">${r.ms != null ? (r.ms / 1000).toFixed(1).replace(".", ",") + " s" : "—"}</td></tr>`;
+      const warn = [...(r.summary?.carteiras || []).filter((c) => c.ok && c.e), ...(r.summary?.aviso ? [{ c: "Histórico", e: r.summary.aviso }] : [])];
+      const det = !r.ok || warn.length ? esc(r.summary?.erro || [...bad, ...warn].map((c) => `${c.c}: ${c.e || "erro"}`).join("; ") || "erro") : r.fn === "historico" ? `${r.summary?.alienacoes ?? "—"} vendas/trocas · ${r.summary?.transferencias ? r.summary.transferencias.para_carteira + r.summary.transferencias.da_carteira + r.summary.transferencias.entre_corretoras + " transferências entre contas suas" : ""}` : `${(r.summary?.carteiras || []).length} carteira(s)`;
+      return `<tr><td>${new Date(r.started_at).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" })}</td><td>${nm[r.fn] || r.fn}</td><td><span class="${r.ok && !warn.length ? "up" : "down"}">${r.ok && !warn.length ? "ok" : !bad.length && warn.length ? "parcial" : "falhou"}</span><div class="nets-small">${det}</div></td><td class="hide-sm">${r.ms != null ? (r.ms / 1000).toFixed(1).replace(".", ",") + " s" : "—"}</td></tr>`;
     }).join("")}</table></div>`;
 }
 function renderCadastros() {

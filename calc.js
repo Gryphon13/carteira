@@ -57,10 +57,15 @@ export function xirr(cf) {
 // key "usd" ou "brl"; cada foto: { taken_at, cripto (US$), usd_brl, brl? (reais parados na corretora, em US$) }
 export function twr(snaps, flows, key) {
   const days = new Map();
+  let missing = 0;
+  const num = (x) => (x == null || x === "" ? NaN : Number(x));
   for (const s of snaps) {
-    const cu = Number(s.cripto) - (Number(s.brl) || 0);
-    const v = key === "usd" ? cu : cu * Number(s.usd_brl);
-    if (v > 0 || days.size) days.set(Math.floor(new Date(s.taken_at).getTime() / DAY), { t: new Date(s.taken_at).getTime(), v: isFinite(v) ? v : 0 });
+    // dado ausente (valor ou câmbio nulo) NÃO vira zero: a foto é ignorada e contada como faltante
+    const c = num(s.cripto), fx = num(s.usd_brl);
+    if (!isFinite(c) || (key !== "usd" && !(fx > 0))) { missing++; continue; }
+    const cu = c - (Number(s.brl) || 0);
+    const v = key === "usd" ? cu : cu * fx;
+    if (v > 0 || days.size) days.set(Math.floor(new Date(s.taken_at).getTime() / DAY), { t: new Date(s.taken_at).getTime(), v });
   }
   const pts = [...days.values()].sort((a, b) => a.t - b.t);
   if (pts.length < 2) return null;
@@ -76,5 +81,5 @@ export function twr(snaps, flows, key) {
     if (r <= 0) { acc = 0; bad += r < 0 ? 1 : 0; continue; }
     acc *= r;
   }
-  return { r: acc - 1, from: pts[0].t, to: pts[pts.length - 1].t, bad };
+  return { r: acc - 1, from: pts[0].t, to: pts[pts.length - 1].t, bad, missing };
 }

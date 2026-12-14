@@ -456,3 +456,4 @@ label.inline select { width: auto; }
 .sim-real td { background: rgba(245,165,36,.08); }
 .bk-check { margin-top: 10px; }
 .bk-check summary { cursor: pointer; font-size: 14px; }
+.bk-verdict { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; font-size: 14px; }

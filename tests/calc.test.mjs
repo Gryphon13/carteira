@@ -181,3 +181,22 @@ test("2ª/07: backup cifrado abre, confere e detecta senha errada e alteração"
   const bad = await openBackup(JSON.stringify(plain));
   assert.equal(bad.conferencia.find((c) => c.tabela === "holdings").ok, false);
 });
+
+// ---------------- casos da 3ª auditoria (correções de segurança)
+test("3ª: backup sem uma tabela é reprovado como incompleto", async () => {
+  const tabs = {}; for (const t of ["wallets", "holdings", "transactions"]) tabs[t] = [{ id: 1 }];
+  const obj = await buildBackup(tabs, new Date("2026-01-01"));
+  delete obj.tabelas.transactions; // manifesto continua listando
+  const r = await openBackup(JSON.stringify(obj));
+  assert.equal(r.completo, false);
+  assert.ok(r.faltando.includes("transactions"));
+});
+
+test("3ª: câmbio ausente não vira perda total no TWR", () => {
+  const t0 = Date.UTC(2026, 0, 1);
+  const snaps = [{ taken_at: new Date(t0).toISOString(), cripto: 100, usd_brl: 5 }, { taken_at: new Date(t0 + D).toISOString(), cripto: 100, usd_brl: null }];
+  const r = twr(snaps, [], "brl");
+  assert.equal(r, null); // só sobra uma foto válida: não há retorno a medir
+  const r2 = twr([...snaps, { taken_at: new Date(t0 + 2 * D).toISOString(), cripto: 110, usd_brl: 5 }], [], "brl");
+  near(r2.r, 0.1); assert.equal(r2.missing, 1);
+});

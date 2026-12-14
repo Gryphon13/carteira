@@ -127,7 +127,7 @@ async function run(userId: string, opts: { dry?: boolean; trace?: string } = {})
   try {
     const r = await runInner(userId, opts);
     if (!opts.dry) await admin.from("sync_runs").insert({ user_id: userId, fn: "historico", ms: Date.now() - t0, ok: true,
-      summary: { spot: r.spot, convert: r.convert, compras_com_reais: r.compras_com_reais, completo: r.completo, transferencias: r.transferencias, alienacoes: r.alienacoes,
+      summary: { aviso: r.aviso, spot: r.spot, convert: r.convert, compras_com_reais: r.compras_com_reais, completo: r.completo, transferencias: r.transferencias, alienacoes: r.alienacoes,
         sem_registro: r.saiu_das_carteiras_sem_registro, baixas_datadas: r.baixas_datadas, baixas_lista: r.baixas_lista, ambiguas: r.transferencias_ambiguas } });
     return r;
   } catch (e) {
@@ -195,9 +195,14 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
       base_qty: Number(x.toAmount), quote_qty: Number(x.fromAmount), is_buy: true, fee: null, fee_asset: null,
     }));
     const fiatRows: any[] = [];
+    // compras/vendas com reais: se a consulta falhar, este período NÃO é marcado como lido (tenta de novo na próxima vez)
+    let fiatFail: string | null = null;
     for (const type of [0, 1]) {
+      if (fiatFail) break;
       for (let page = 1; page < 20; page++) {
-        const fp = await signed("/sapi/v1/fiat/payments", { transactionType: type, beginTime: s, endTime: e, page, rows: 500 }).catch(() => ({ data: [] }));
+        const fp = await signed("/sapi/v1/fiat/payments", { transactionType: type, beginTime: s, endTime: e, page, rows: 500 })
+          .catch((err: Error) => { fiatFail = String(err?.message || err); return null; });
+        if (!fp) break;
         const data = (fp.data ?? []).filter((x: any) => String(x.status).toLowerCase() === "completed");
         for (const x of data) {
           fiatRows.push(type === 0
@@ -206,6 +211,11 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string } 
         }
         if ((fp.data ?? []).length < 500) break;
       }
+    }
+    if (fiatFail) {
+      rep.completo = false;
+      rep.aviso = `compras com reais de ${new Date(s).toISOString().slice(0, 10)} a ${new Date(e).toISOString().slice(0, 10)} não puderam ser lidas (${String(fiatFail).slice(0, 120)}); o período fica para a próxima atualização`;
+      break;
     }
     await saveTrades(userId, [...cvRows, ...fiatRows]);
     rep.convert.novas += cvRows.length;
