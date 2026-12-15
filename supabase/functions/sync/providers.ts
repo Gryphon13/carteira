@@ -781,10 +781,14 @@ export async function multiversx(address: string): Promise<Result> {
   }
   leitura.listadas = items.length;
   const txs: Tx[] = [];
+  // resultado de contrato (SCR) vem com função "transfer": a função que vale é a da transação que o originou
+  // (withdraw = EGLD voltando do staking; claimRewards = recompensa)
+  const fnOf = new Map(items.map((i: any) => [i.txHash, String(i.function || "")]));
   for (const it of items) {
     const ts = it.timestamp ? new Date(it.timestamp * 1000).toISOString() : null;
     const hash = it.txHash, url = `https://explorer.multiversx.com/transactions/${it.originalTxHash || it.txHash}`;
-    const fn = String(it.function || it.action?.arguments?.functionName || "");
+    const own = String(it.function || it.action?.arguments?.functionName || "");
+    const fn = it.type === "SmartContractResult" && it.originalTxHash && fnOf.get(it.originalTxHash) ? fnOf.get(it.originalTxHash)! : own;
     let used = false;
     // EGLD
     const v = mvxAmt(it.value, 18);

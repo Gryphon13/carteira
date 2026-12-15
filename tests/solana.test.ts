@@ -138,8 +138,10 @@ Deno.test("MultiversX: staking não vira venda; EGLD e tokens nos dois sentidos"
     if (u.includes("/transfers")) return j(u.includes("from=0") ? [
       { txHash: "a", sender: BIN, receiver: ERD, value: E(7.07), timestamp: 1636138245, type: "Transaction" },               // saque da Binance chega
       { txHash: "b", sender: ERD, receiver: DELEG, value: E(12), function: "delegate", timestamp: 1636200000, type: "Transaction" }, // delega
-      { txHash: "c", sender: DELEG, receiver: ERD, value: E(0.4), function: "claimRewards", timestamp: 1639000000, type: "SmartContractResult" }, // recompensa
-      { txHash: "d", sender: DELEG, receiver: ERD, value: E(12), function: "withdraw", timestamp: 1640000000, type: "SmartContractResult" },       // saca do staking
+      { txHash: "c0", sender: ERD, receiver: DELEG, value: "0", function: "claimRewards", timestamp: 1638999990, type: "Transaction" },
+      { txHash: "c", sender: DELEG, receiver: ERD, value: E(0.4), function: "transfer", originalTxHash: "c0", timestamp: 1639000000, type: "SmartContractResult" }, // recompensa
+      { txHash: "d0", sender: ERD, receiver: DELEG, value: "0", function: "withdraw", timestamp: 1639999990, type: "Transaction" },
+      { txHash: "d", sender: DELEG, receiver: ERD, value: E(12), function: "transfer", originalTxHash: "d0", timestamp: 1640000000, type: "SmartContractResult" }, // saca do staking (SCR vem como "transfer")
       { txHash: "e", sender: ERD, receiver: BIN, value: E(13.02), timestamp: 1640617956, type: "Transaction" },             // volta para a Binance
       { txHash: "f", sender: ERD, receiver: ERD, value: "0", function: "MultiESDTNFTTransfer", timestamp: 1640700000, type: "Transaction",
         action: { arguments: { receiver: BIN, transfers: [{ type: "FungibleESDT", token: "USDC-c76f1f", ticker: "USDC", decimals: 6, value: "1000000", svgUrl: "x" }, { type: "MetaESDT", identifier: "FARM-1-01", ticker: "FARM", decimals: 18, value: "1" }] } } },
