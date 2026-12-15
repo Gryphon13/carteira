@@ -308,7 +308,7 @@ export async function evm(address: string, networks: string[]): Promise<Result> 
 }
 
 // ---------------------------------------------------------------- Polkadot via Subscan
-const DOT_NETS = ["polkadot", "assethub-polkadot", "heima"];
+const DOT_NETS = ["polkadot", "assethub-polkadot"]; // Heima: o gateway gratuito (PubFi) não atende essa rede; só o saldo vem pelo nó público
 // Saldo direto da blockchain (nós públicos da Parity, sem chave): System.Account de cada rede.
 // Desde a migração de 2025 o DOT fica no Asset Hub; a rede principal (relay) é consultada também.
 const DOT_RPC: Record<string, string> = {
