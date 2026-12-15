@@ -45,7 +45,7 @@ function saveFilters() {
 }
 const STABLE = new Set(["USDT", "USDC", "FDUSD", "BUSD", "DAI", "TUSD", "USDP", "USD1", "USDE", "PYUSD"]);
 const NET = {
-  bitcoin: "Bitcoin", cardano: "Cardano", solana: "Solana", multiversx: "MultiversX", "multiversx-staking": "MultiversX (staking)", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
+  bitcoin: "Bitcoin", cardano: "Cardano", solana: "Solana", multiversx: "MultiversX", "multiversx-staking": "MultiversX (staking)", heima: "Heima", "heima-staking": "Heima (staking)", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
   "eth-mainnet": "Ethereum", "bnb-mainnet": "BSC", "matic-mainnet": "Polygon", "arb-mainnet": "Arbitrum",
   "opt-mainnet": "Optimism", "base-mainnet": "Base", "avax-mainnet": "Avalanche", "linea-mainnet": "Linea",
   "zksync-mainnet": "zkSync", "scroll-mainnet": "Scroll",

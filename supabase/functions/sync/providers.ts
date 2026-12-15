@@ -308,7 +308,7 @@ export async function evm(address: string, networks: string[]): Promise<Result> 
 }
 
 // ---------------------------------------------------------------- Polkadot via Subscan
-const DOT_NETS = ["polkadot", "assethub-polkadot"];
+const DOT_NETS = ["polkadot", "assethub-polkadot", "heima"];
 // Saldo direto da blockchain (nós públicos da Parity, sem chave): System.Account de cada rede.
 // Desde a migração de 2025 o DOT fica no Asset Hub; a rede principal (relay) é consultada também.
 const DOT_RPC: Record<string, string> = {
@@ -339,6 +339,18 @@ async function dotRpc(address: string): Promise<Holding[]> {
     } catch { /* nó indisponível */ }
   }
   if (!ok) throw new Error("nós públicos da Polkadot indisponíveis no momento");
+  // Heima (antiga Litentry, token HEI): mesma chave da carteira Polkadot. Livre e reservado (staking com coletor)
+  // em linhas separadas; nó público próprio da rede. Se não responder, segue sem a Heima.
+  try {
+    const r = await fetchJson("https://rpc.heima-parachain.heima.network", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: 1, jsonrpc: "2.0", method: "state_getStorage", params: [key] }) });
+    const h: string | null = r.result;
+    if (h && h.length >= 2 + 96) {
+      const le = (from: number) => { let v = 0n; for (let i = 15; i >= 0; i--) v = (v << 8n) + BigInt(parseInt(h.slice(2 + (from + i) * 2, 4 + (from + i) * 2), 16)); return v; };
+      const free = Number(le(16)) / 1e18, res = Number(le(32)) / 1e18;
+      if (free > 0) out.push({ network: "heima", symbol: "HEI", name: "Heima (ex-Litentry)", amount: free });
+      if (res > 0) out.push({ network: "heima-staking", symbol: "HEI", name: "HEI em staking (reservado)", amount: res });
+    }
+  } catch { /* nó da Heima indisponível */ }
   return out;
 }
 export let dotHistErr = "";
@@ -398,7 +410,7 @@ async function polkadotHist(address: string): Promise<Tx[]> {
             tx_hash: x.hash || x.extrinsic_index,
             ts: new Date(x.block_timestamp * 1000).toISOString(),
             direction: out ? "out" : "in",
-            symbol: x.asset_symbol || "DOT",
+            symbol: net === "heima" ? (!x.asset_symbol || /^(LIT|HEI)$/i.test(x.asset_symbol) ? "HEI" : x.asset_symbol) : x.asset_symbol || "DOT", // LIT virou HEI 1:1
             amount: Number(x.amount),
             counterparty: out ? x.to : x.from,
             url: `https://${net}.subscan.io/extrinsic/${x.extrinsic_index || x.hash}`,
