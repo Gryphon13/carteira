@@ -45,13 +45,13 @@ function saveFilters() {
 }
 const STABLE = new Set(["USDT", "USDC", "FDUSD", "BUSD", "DAI", "TUSD", "USDP", "USD1", "USDE", "PYUSD"]);
 const NET = {
-  bitcoin: "Bitcoin", cardano: "Cardano", solana: "Solana", multiversx: "MultiversX", "multiversx-staking": "MultiversX (staking)", heima: "Heima", "heima-staking": "Heima (staking)", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
+  bitcoin: "Bitcoin", cardano: "Cardano", solana: "Solana", multiversx: "MultiversX", "multiversx-staking": "MultiversX (staking)", heima: "Heima", "heima-staking": "Heima (staking)", "moonbeam-mainnet": "Moonbeam", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
   "eth-mainnet": "Ethereum", "bnb-mainnet": "BSC", "matic-mainnet": "Polygon", "arb-mainnet": "Arbitrum",
   "opt-mainnet": "Optimism", "base-mainnet": "Base", "avax-mainnet": "Avalanche", "linea-mainnet": "Linea",
   "zksync-mainnet": "zkSync", "scroll-mainnet": "Scroll",
   "binance-spot": "Binance Spot", "binance-funding": "Binance Funding", "binance-earn": "Binance Earn", binance: "Binance", cryptocom: "Crypto.com",
 };
-const EVM_NETS = ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet", "avax-mainnet", "linea-mainnet", "zksync-mainnet", "scroll-mainnet"];
+const EVM_NETS = ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet", "avax-mainnet", "linea-mainnet", "zksync-mainnet", "scroll-mainnet", "moonbeam-mainnet"];
 const EVM_DEFAULT = ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet"];
 const KIND = { evm: "EVM", btc: "Bitcoin", cardano: "Cardano", solana: "Solana", multiversx: "MultiversX", polkadot: "Polkadot", binance: "Binance", cryptocom: "Crypto.com" };
 

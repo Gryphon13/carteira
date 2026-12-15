@@ -194,6 +194,8 @@ export const EVM_NETWORKS: Record<string, { native: string; name: string; explor
   "linea-mainnet": { native: "ETH", name: "Linea", explorer: "https://lineascan.build/tx/" },
   "zksync-mainnet": { native: "ETH", name: "zkSync", explorer: "https://explorer.zksync.io/tx/" },
   "scroll-mainnet": { native: "ETH", name: "Scroll", explorer: "https://scrollscan.com/tx/" },
+  // Moonbeam (GLMR) não está na Alchemy: lida pela Subscan (mesma chave da Polkadot)
+  "moonbeam-mainnet": { native: "GLMR", name: "Moonbeam", explorer: "https://moonbeam.subscan.io/tx/" },
 };
 
 function units(raw: string, decimals: number): number {
@@ -205,8 +207,15 @@ function units(raw: string, decimals: number): number {
 export async function evm(address: string, networks: string[]): Promise<Result> {
   const key = Deno.env.get("ALCHEMY_API_KEY");
   if (!key) throw new Error("Falta a chave da Alchemy (ALCHEMY_API_KEY) no Supabase");
-  const nets = networks.length ? networks : ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet"];
+  const all = networks.length ? networks : ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet"];
+  const nets = all.filter((n) => n !== "moonbeam-mainnet");
   const holdings: Holding[] = [];
+  const extraTx: Tx[] = [];
+  const partial: string[] = [];
+  if (all.includes("moonbeam-mainnet")) {
+    try { const m = await moonbeam(address); holdings.push(...m.holdings); extraTx.push(...m.txs); }
+    catch { partial.push("moonbeam-mainnet"); } // Subscan fora: mantém o saldo anterior dessa rede
+  }
   for (let i = 0; i < nets.length; i += 5) {
     const chunk = nets.slice(i, i + 5);
     let pageKey: string | undefined;
@@ -303,8 +312,45 @@ export async function evm(address: string, networks: string[]): Promise<Result> 
       } while (pageKey && pages < 10);
     }
   });
-  const txs = [...agg.values()];
+  const txs = [...agg.values(), ...extraTx];
+  return { holdings, txs, ...(partial.length ? { partial } : {}) };
+}
+
+// Moonbeam pela Subscan: saldo de GLMR (total, inclusive staking) e transferências de GLMR (entradas do
+// crowdloan e de staking entram como "in"; saques de corretora casam pelo valor e horário)
+async function moonbeam(address: string): Promise<Result> {
+  const s = await subscan("moonbeam", "/api/v2/scan/search", { key: address });
+  if (s.code !== 0) throw new Error(s.message || `Subscan ${s.code}`);
+  const acc = s.data?.account || {};
+  const holdings: Holding[] = [];
+  const bal = Number(acc.balance || 0);
+  if (bal > 0) holdings.push({ network: "moonbeam-mainnet", symbol: "GLMR", name: "Moonbeam", amount: bal });
+  const txs: Tx[] = [];
+  const me = address.toLowerCase();
+  for (let page = 0; page < 40; page++) {
+    const t = await subscan("moonbeam", "/api/v2/scan/transfers", { address, row: 25, page });
+    if (t.code !== 0) throw new Error(t.message || `Subscan ${t.code}`);
+    const list = t.data?.transfers ?? [];
+    for (const x of list) {
+      if (!x.success) continue;
+      const out = String(x.from).toLowerCase() === me, inn = String(x.to).toLowerCase() === me;
+      if (out === inn) continue;
+      txs.push({ network: "moonbeam-mainnet", tx_hash: x.hash || x.extrinsic_index, ts: new Date(x.block_timestamp * 1000).toISOString(), direction: out ? "out" : "in",
+        symbol: x.asset_symbol || "GLMR", amount: Number(x.amount), counterparty: out ? x.to : x.from, url: `https://moonbeam.subscan.io/extrinsic/${x.extrinsic_index || x.hash}` });
+    }
+    if (list.length < 25) break;
+    await sleep(1100);
+  }
   return { holdings, txs };
+}
+
+// Chamada à Subscan: chave da PubFi (pf_sk_…) pelo gateway gratuito, ou chave direta da Subscan
+function subscan(net: string, path: string, body: unknown): Promise<any> {
+  const key = (Deno.env.get("SUBSCAN_API_KEY") || "").trim();
+  if (!key) return Promise.reject(new Error("sem chave (SUBSCAN_API_KEY)"));
+  return key.startsWith("pf_sk_")
+    ? fetchJson(`https://api.pubfi.ai/v1/gateway/subscan/${net}${path}:free`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` }, body: JSON.stringify(body) }, 2)
+    : fetchJson(`https://${net}.api.subscan.io${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": key }, body: JSON.stringify(body) }, 2);
 }
 
 // ---------------------------------------------------------------- Polkadot via Subscan
