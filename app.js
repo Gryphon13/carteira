@@ -2210,6 +2210,7 @@ function irPlace(k) {
 }
 let irLoaded = false;
 // lista do que falta resolver para os números do IR ficarem confiáveis
+const fmtNota = (n) => Number(n ?? 0).toLocaleString("pt-BR", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 async function renderIRPend(Y, gains, stableGains) {
   const items = [];
   const noCost = [...new Set(S.irNoCost || [])];
@@ -2242,10 +2243,10 @@ async function renderIRPend(Y, gains, stableGains) {
     if (sm.ambiguas?.length) {
       const dt = (t) => new Date(t).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
       const pt = (x) => x ? `${qtyFmt(x.qtd)} ${x.dir === "out" ? "saindo de" : "chegando em"} ${esc(NET[x.lado] || x.lado)} (${dt(x.ts)})` : "—";
-      items.push(["info", `${sm.ambiguas.length} transferência(s) entre contas suas tinham mais de um par possível. Escolhi o par de melhor nota (horário e valor mais próximos) — é uma ligação <b>provável</b>, não comprovada.
+      items.push(["info", `${sm.ambiguas.length} transferência(s) entre contas suas tinham mais de um par possível. Escolhi o par de melhor nota (horário e valor mais próximos; quanto menor a nota, mais próximos) — é uma ligação <b>provável</b>, não comprovada.
         <details><summary>Ver todas, com as alternativas</summary><ol class="amb">${sm.ambiguas.map((x) => `<li><b>${qtyFmt(x.qtd)} ${esc(x.ativo)}</b> em ${dt(x.ts)}${x.outros === "conflito" ? ' <span class="badge warn">conflito</span>' : ""}
-          ${x.escolhido ? `<div>escolhido: ${pt(x.escolhido.de)} → ${pt(x.escolhido.para)} <span class="muted">(nota ${x.escolhido.nota})</span></div>` : ""}
-          ${(x.alternativas || []).map((a) => `<div class="muted">alternativa: ${pt(a.de)} → ${pt(a.para)} (nota ${a.nota})</div>`).join("")}
+          ${x.escolhido ? `<div>escolhido: ${pt(x.escolhido.de)} → ${pt(x.escolhido.para)} <span class="muted">(nota ${fmtNota(x.escolhido.nota)})</span></div>` : ""}
+          ${(x.alternativas || []).map((a) => `<div class="muted">alternativa: ${pt(a.de)} → ${pt(a.para)} (nota ${fmtNota(a.nota)})</div>`).join("")}
           ${x.sem_par ? `<div class="muted">ficou sem par: ${qtyFmt(x.sem_par.qtd)} em ${dt(x.sem_par.ts)}</div>` : ""}</li>`).join("")}</ol></details>`]);
     }
     const tr = sm.transferencias;
