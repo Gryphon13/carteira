@@ -86,3 +86,30 @@ Deno.test("falha pontual é tentada de novo e não sobra", async () => {
   assertEquals(r.leitura.lidas, 10);
   assertEquals(r.leitura.falhas, 0);
 });
+
+Deno.test("6ª: conta de token paginada até o fim — 100, 150 e 301 assinaturas dão 100, 150 e 300 leituras", async () => {
+  for (const [n, lidas, antigo] of [[100, 100, false], [150, 150, false], [301, 300, true]] as const) {
+    const calls = mock({ nSigs: 0, tokenAccts: ["TokAcc1"], tokenSigs: n });
+    const r = await solana(OWNER);
+    assertEquals(r.leitura.assinaturas_contas_token, n, `listadas (${n})`);
+    assertEquals(calls.getTransaction, lidas, `consultas de detalhe (${n})`);
+    assertEquals(r.leitura.lidas, lidas);
+    assertEquals(r.leitura.historico_anterior, antigo, `aviso de histórico anterior (${n})`);
+    assertEquals(!!r.aviso, antigo);
+  }
+});
+
+Deno.test("6ª: endereço principal com exatamente 100 não avisa histórico anterior", async () => {
+  const calls = mock({ nSigs: 100 });
+  const r = await solana(OWNER);
+  assertEquals(calls.getTransaction, 100);
+  assertEquals(r.leitura.historico_anterior, false);
+  assertEquals(r.aviso, undefined);
+});
+
+Deno.test("6ª: duas contas de token com assinaturas repetidas contam uma vez", async () => {
+  const calls = mock({ nSigs: 0, tokenAccts: ["TokAcc1", "TokAcc2"], tokenSigs: 120 }); // as duas devolvem as mesmas 120
+  const r = await solana(OWNER);
+  assertEquals(r.leitura.listadas, 120);
+  assertEquals(calls.getTransaction, 120);
+});

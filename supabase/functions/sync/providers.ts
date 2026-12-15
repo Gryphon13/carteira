@@ -647,26 +647,32 @@ export async function solana(address: string): Promise<Result> {
   // de buscar os detalhes. Falhas são contadas: leitura incompleta vira aviso ("parcial"), não "ok".
   const leitura: any = { assinaturas_principal: 0, contas_token: accts.length, assinaturas_contas_token: 0, lidas: 0, falhas: 0, falhas_listagem: 0, cortado: false, historico_anterior: false };
   const bySig = new Map<string, any>();
-  const listSigs = async (addr: string, pages: number) => {
+  // Pagina cada endereço até acabar o histórico. Para antes só quando a página já é mais antiga que as 300
+  // transações mais recentes juntando tudo (daí em diante nenhuma entraria no corte) — corte justificado.
+  const listAll = async (addr: string) => {
     let before: string | undefined, n = 0;
-    for (let p = 0; p < pages; p++) {
+    for (let p = 0; p < 50; p++) { // 5.000 assinaturas por endereço: trava de segurança, avisada
       const page = await solRpc("getSignaturesForAddress", [addr, { limit: 100, ...(before ? { before } : {}) }]);
-      if (!page?.length) return { n, mais: false };
+      if (!page?.length) return { n, antigo: false };
       for (const s of page) { n++; if (!s.err && !bySig.has(s.signature)) bySig.set(s.signature, s); }
+      if (page.length < 100) return { n, antigo: false };
       before = page[page.length - 1].signature;
-      if (page.length < 100) return { n, mais: false };
-      if ([...bySig.values()].length >= SOL_LIMIT && addr === owner) return { n, mais: true };
+      const lastT = page[page.length - 1].blockTime ?? 0;
+      let newer = 0;
+      for (const v of bySig.values()) if ((v.blockTime ?? 0) > lastT) newer++;
+      if (newer >= SOL_LIMIT) return { n, antigo: true };
     }
-    return { n, mais: true };
+    leitura.trava_paginas = true;
+    return { n, antigo: true };
   };
-  const r0 = await listSigs(owner, 4); // falha aqui = erro da carteira inteira (o saldo anterior fica)
+  const r0 = await listAll(owner); // falha aqui = erro da carteira inteira (o saldo anterior fica)
   leitura.assinaturas_principal = r0.n;
-  if (r0.mais) leitura.historico_anterior = true;
+  if (r0.antigo) leitura.historico_anterior = true;
   for (const a of accts) {
     try {
-      const r = await listSigs(a.pubkey, 1);
+      const r = await listAll(a.pubkey);
       leitura.assinaturas_contas_token += r.n;
-      if (r.mais) leitura.historico_anterior = true;
+      if (r.antigo) leitura.historico_anterior = true;
     } catch { leitura.falhas_listagem++; }
   }
   let sigs = [...bySig.values()].sort((x, y) => (y.blockTime ?? 0) - (x.blockTime ?? 0));
@@ -721,6 +727,6 @@ export async function solana(address: string): Promise<Result> {
   const avisos: string[] = [];
   if (leitura.falhas) avisos.push(`${leitura.falhas} de ${leitura.listadas} transação(ões) não puderam ser lidas (tento de novo na próxima atualização)`);
   if (leitura.falhas_listagem) avisos.push(`não consegui listar ${leitura.falhas_listagem} conta(s) de token`);
-  if (leitura.historico_anterior) avisos.push(`há histórico anterior às ${SOL_LIMIT} transações mais recentes (não lido)`);
+  if (leitura.historico_anterior) avisos.push(`há histórico anterior às ${SOL_LIMIT} transações mais recentes (não lido; ${leitura.assinaturas_principal + leitura.assinaturas_contas_token} assinatura(s) listadas)`);
   return { holdings, txs, leitura, ...(avisos.length ? { aviso: avisos.join("; ") } : {}) };
 }

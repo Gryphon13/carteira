@@ -1,5 +1,5 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
-import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared, parseBRL, compareInformed } from "./calc.js?v=6";
+import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared, parseBRL, compareInformed } from "./calc.js?v=7";
 import { isStab, isSolAddress } from "./regras.js?v=2";
 import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=3";
 
@@ -2269,7 +2269,7 @@ async function renderIRPend(Y, gains, stableGains) {
   if (fa && fa.dif != null && Math.abs(fa.dif) >= 0.01) items.push(["info", `Sensibilidade a uma regra: sem a proteção do saldo atual das carteiras, o lucro de ${Y} seria ${brlFmt(fa.lucro_sem_limite)} em vez de ${brlFmt(fa.lucro)} (${fa.dif > 0 ? "+" : ""}${brlFmt(fa.dif)}). Mede o efeito dessa regra; não é um intervalo para o valor verdadeiro.`]);
   // ano já declarado: compara a versão registrada mais recente com os números de agora (não troca em silêncio)
   const lucroY = gains.reduce((a, x) => a + Number(x.proceeds_brl) - Number(x.cost_brl), 0);
-  const nowSnap = { lucro: lucroY, bens: S.irBensTot ?? null, bens_incompleto: !!S.irBensIncompleto, alienacoes: gains.length, composicao: S.irBensList || null, regras: S.histSum?.regras || null };
+  const nowSnap = { lucro: lucroY, bens: S.irBensTot ?? null, bens_incompleto: !!S.irBensIncompleto, sem_custo: [...new Set((S.irBensList || []).filter((x) => x.custo == null).map((x) => x.ativo))], alienacoes: gains.length, composicao: S.irBensList || null, regras: S.histSum?.regras || null };
   const versions = S.declared?.[Y] || [];
   const dec = versions[0];
   const f = (v) => (v == null ? "—" : brlFmt(v));
@@ -2282,7 +2282,9 @@ async function renderIRPend(Y, gains, stableGains) {
       ...c.ativos.slice(0, 8).map((x) => `${esc(x.ativo)}: ${qtyFmt(x.qtd_antes)} → ${qtyFmt(x.qtd_agora)}, custo ${f(x.custo_antes)} → ${f(x.custo_agora)}`)].join("; ");
     const reg = c.regras ? ` As regras de cálculo mudaram (${esc(c.regras.antes)} → ${esc(c.regras.agora)}).` : "";
     const infDif = compareInformed(dec.informado, nowSnap);
-    if (infDif.length) items.push(["warn", `${Y}: o que você informou ter declarado não bate com o cálculo de agora — ${infDif.map((x) => x.calculado == null ? `${x.campo}: informado ${f(x.informado)}, calculado indisponível` : `${x.campo}: informado ${f(x.informado)} × calculado ${f(x.calculado)} (${x.dif > 0 ? "+" : ""}${brlFmt(x.dif)})`).join("; ")}. Isso é separado da comparação entre cálculos: dois cálculos iguais não confirmam o valor declarado.`]);
+    const infPend = infDif.filter((x) => x.pendente), infReal = infDif.filter((x) => !x.pendente);
+    if (infPend.length) items.push(["info", `${Y}: <b>comparação do custo em 31/12 pendente</b> — falta o custo de ${esc(infPend[0].sem_custo.join(", ") || "algum ativo")}. O app só tem o subtotal conhecido (${f(infPend[0].calculado)}); você informou ${f(infPend[0].informado)}. Quando todos os custos existirem, a comparação volta, até o centavo.`]);
+    if (infReal.length) items.push(["warn", `${Y}: o que você informou ter declarado não bate com o cálculo de agora — ${infReal.map((x) => x.calculado == null ? `${x.campo}: informado ${f(x.informado)}, calculado indisponível` : `${x.campo}: informado ${f(x.informado)} × calculado ${f(x.calculado)} (${x.dif > 0 ? "+" : ""}${brlFmt(x.dif)})`).join("; ")}. Isso é separado da comparação entre cálculos: dois cálculos iguais não confirmam o valor declarado.`]);
     if (c.status === "pendente") items.unshift(["warn", `${Y} declarado (${when}): <b>comparação pendente</b> — falta ${c.pend.join(", ")} para conferir.${inf}`]);
     else if (c.status === "diferente") items.unshift(["warn", `Os números de ${Y} <b>mudaram</b> desde a ${when}: ${det}.${reg}${inf} Veja o motivo antes de retificar.`]);
     else if (c.status === "pequena") items.push(["info", `${Y} declarado (${when}): só diferenças abaixo de R$ 1 — ${det}.${reg}${inf}`]);

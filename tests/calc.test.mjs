@@ -327,3 +327,26 @@ test("5ª: cotação preenchida para o gráfico não conta como dado real (idade
   // só o primeiro dia real: o 20º dia é recusado
   assert.equal(closeAtStrict({ d0: 0, c: [100], r: "1" }, 20 * D, 5), null);
 });
+
+test("6ª: espaço entre dígitos é recusado; nas pontas e depois de R$ é aceito", () => {
+  const bad = (s, re) => { const r = parseBRL(s); assert.equal(r.ok, false, s); if (re) assert.match(r.erro, re); };
+  bad("500 99", /500,99/); bad("1 2,34"); bad("1 234,56"); bad("1 234,56"); bad("1 234"); bad("R$"); bad("R$ ", /falta o número/); bad("R$ abc");
+  const ok = (s, v) => assert.deepEqual(parseBRL(s), { ok: true, v }, JSON.stringify(s));
+  ok("R$ 1.234,56", 1234.56); ok("R$1.234,56", 1234.56); ok("R$ 1.234,56", 1234.56); ok("  1.234,56  ", 1234.56); ok(" 500,99 ", 500.99);
+  ok("", null); ok("   ", null); ok("-R$ 5,00", -5); ok("R$ -5,00", -5);
+});
+
+test("6ª: com ativo sem custo, a comparação do custo em 31/12 fica pendente; o lucro segue comparado", () => {
+  const calc = { lucro: 679.53, bens: 83341.64, bens_incompleto: true, sem_custo: ["POL"] };
+  const d = compareInformed({ lucro: 679.53, bens: 84000 }, calc);
+  assert.equal(d.length, 1);
+  assert.equal(d[0].pendente, true);
+  assert.deepEqual(d[0].sem_custo, ["POL"]);
+  assert.equal(d[0].dif, null, "não acusa R$ 658,36");
+  const d2 = compareInformed({ lucro: 680, bens: 84000 }, calc);
+  assert.deepEqual(d2.map((x) => [x.campo, x.pendente ?? false]), [["lucro", false], ["custo em 31/12", true]]);
+  // tudo com custo: volta a comparar até o centavo
+  const d3 = compareInformed({ bens: 84000 }, { bens: 83999.99, bens_incompleto: false });
+  assert.deepEqual(d3, [{ campo: "custo em 31/12", informado: 84000, calculado: 83999.99, dif: 0.01 }]);
+  assert.deepEqual(compareInformed({ bens: 84000 }, { bens: 84000, bens_incompleto: false }), []);
+});
