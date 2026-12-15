@@ -577,6 +577,20 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string; n
       return m;
     };
     rep.ganhos_por_ano = { antes: byY(oldG), depois: byY(gains) };
+    // por mês (horário de Brasília), só os meses que mudaram — em centavos; vendido = total do mês (faixa de R$ 35 mil)
+    const byM = (list: any[]) => {
+      const m: Record<string, any> = {};
+      for (const g of list) {
+        const k = new Date(new Date(g.ts).getTime() - BRT).toISOString().slice(0, 7);
+        const o = m[k] ||= { n: 0, vendido: 0, lucro: 0 };
+        o.n++; o.vendido += Number(g.proceeds_brl); o.lucro += Number(g.proceeds_brl) - Number(g.cost_brl);
+      }
+      return m;
+    };
+    const mA = byM(oldG), mD = byM(gains), r2 = (v: number) => Math.round(v * 100) / 100;
+    rep.ganhos_por_mes_mudou = [...new Set([...Object.keys(mA), ...Object.keys(mD)])].sort()
+      .filter((k) => Math.round((mA[k]?.lucro ?? 0) * 100) !== Math.round((mD[k]?.lucro ?? 0) * 100) || (mA[k]?.n ?? 0) !== (mD[k]?.n ?? 0))
+      .map((k) => ({ mes: k, n: [mA[k]?.n ?? 0, mD[k]?.n ?? 0], vendido: [r2(mA[k]?.vendido ?? 0), r2(mD[k]?.vendido ?? 0)], lucro: [r2(mA[k]?.lucro ?? 0), r2(mD[k]?.lucro ?? 0)] }));
     rep.ms = Date.now() - t0;
     return rep;
   }
