@@ -649,12 +649,17 @@ export async function solana(address: string): Promise<Result> {
   const txs: Tx[] = [];
   const allMints = new Set<string>();
   const parsed: any[] = [];
-  for (const s of sigs) {
-    try {
-      const t = await solRpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
-      if (t) { parsed.push([s, t]); for (const b of [...(t.meta?.preTokenBalances || []), ...(t.meta?.postTokenBalances || [])]) if (b.owner === owner) allMints.add(b.mint); }
-    } catch { /* transação ilegível: pula */ }
-  }
+  // 8 consultas por vez (sequencial demorava demais para carteiras com muitas transações)
+  let next = 0;
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    while (next < sigs.length) {
+      const s = sigs[next++];
+      try {
+        const t = await solRpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
+        if (t) { parsed.push([s, t]); for (const b of [...(t.meta?.preTokenBalances || []), ...(t.meta?.postTokenBalances || [])]) if (b.owner === owner) allMints.add(b.mint); }
+      } catch { /* transação ilegível: pula */ }
+    }
+  }));
   const tmeta = await splMeta([...allMints].filter((m) => !meta.has(m)));
   for (const [k, v] of meta) tmeta.set(k, v);
   for (const [s, t] of parsed) {
