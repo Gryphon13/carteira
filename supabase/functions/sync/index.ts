@@ -1,7 +1,7 @@
 // Sincroniza saldos e movimentações de todas as carteiras e grava uma foto do patrimônio.
 // Chamada pela página (usuário logado) ou pelo agendamento diário (cabeçalho x-cron-secret).
 import { createClient } from "npm:@supabase/supabase-js@2.58.0";
-import { binance, binancePrices, bitcoin, cardano, dotHistErr, evm, Holding, polkadot, priceFromBinance, Result, yahoo } from "./providers.ts";
+import { binance, binancePrices, bitcoin, cardano, dotHistErr, evm, Holding, polkadot, priceFromBinance, Result, solana, yahoo } from "./providers.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -25,6 +25,8 @@ async function runWallet(w: any): Promise<Result> {
       return polkadot(w.address);
     case "cardano":
       return cardano(w.address);
+    case "solana":
+      return solana(w.address);
     case "binance":
       return binance();
     case "cryptocom":

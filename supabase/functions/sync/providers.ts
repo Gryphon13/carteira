@@ -563,3 +563,124 @@ export async function yahoo(symbol: string): Promise<{ price: number; prev: numb
     return null;
   }
 }
+
+// ---------------------------------------------------------------- Solana (RPC da Alchemy, com o nó público de reserva)
+const SPL_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
+// moedas mais comuns (o resto vem do catálogo da Jupiter)
+const SPL_KNOWN: Record<string, { s: string; n: string }> = {
+  EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { s: "USDC", n: "USD Coin" },
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: { s: "USDT", n: "Tether" },
+  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: { s: "JUP", n: "Jupiter" },
+  DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: { s: "BONK", n: "Bonk" },
+  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: { s: "MSOL", n: "Marinade SOL" },
+  J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn: { s: "JITOSOL", n: "Jito Staked SOL" },
+  "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R": { s: "RAY", n: "Raydium" },
+  HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: { s: "PYTH", n: "Pyth Network" },
+  EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: { s: "WIF", n: "dogwifhat" },
+};
+export const isSolAddress = (a: string) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(a || "").trim());
+
+async function solRpc(method: string, params: any[]): Promise<any> {
+  const key = Deno.env.get("ALCHEMY_API_KEY");
+  const urls = [key ? `https://solana-mainnet.g.alchemy.com/v2/${key}` : null, "https://api.mainnet-beta.solana.com"].filter(Boolean) as string[];
+  let last: any = null;
+  for (const url of urls) {
+    try {
+      const r = await fetchJson(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: 1, jsonrpc: "2.0", method, params }) });
+      if (r.error) { last = new Error(`${method}: ${r.error.message || JSON.stringify(r.error)}`); continue; }
+      return r.result;
+    } catch (e) { last = e; }
+  }
+  throw last ?? new Error(`${method}: sem resposta`);
+}
+
+// nome e preço dos tokens pelo catálogo público da Jupiter (sem chave); sem resposta = só o endereço do token
+async function splMeta(mints: string[]): Promise<Map<string, { s: string; n: string; p: number | null }>> {
+  const out = new Map<string, { s: string; n: string; p: number | null }>();
+  for (const m of mints) if (SPL_KNOWN[m]) out.set(m, { ...SPL_KNOWN[m], p: null });
+  const ask = mints; // nome conhecido fica; preço vem do catálogo
+  for (let i = 0; i < ask.length; i += 50) {
+    try {
+      const r = await fetchJson(`https://lite-api.jup.ag/tokens/v2/search?query=${ask.slice(i, i + 50).join(",")}`);
+      for (const t of Array.isArray(r) ? r : []) {
+        const prev = out.get(t.id);
+        out.set(t.id, { s: prev?.s || String(t.symbol || "").toUpperCase(), n: prev?.n || t.name || null, p: Number(t.usdPrice) || null });
+      }
+    } catch { /* catálogo fora do ar: segue sem nome/preço */ }
+  }
+  return out;
+}
+
+export async function solana(address: string): Promise<Result> {
+  const owner = String(address || "").trim();
+  if (!isSolAddress(owner)) throw new Error("endereço Solana inválido");
+  const holdings: Holding[] = [];
+  // saldo em SOL (lamports) e contas de token (SPL e Token-2022)
+  const bal = await solRpc("getBalance", [owner, { commitment: "confirmed" }]);
+  const sol = Number(bal?.value ?? 0) / 1e9;
+  if (sol > 0) holdings.push({ network: "solana", symbol: "SOL", name: "Solana", amount: sol });
+  const accts: any[] = [];
+  for (const programId of SPL_PROGRAMS) {
+    const r = await solRpc("getTokenAccountsByOwner", [owner, { programId }, { encoding: "jsonParsed", commitment: "confirmed" }]);
+    accts.push(...(r?.value ?? []));
+  }
+  const byMint = new Map<string, number>();
+  for (const a of accts) {
+    const info = a.account?.data?.parsed?.info;
+    const amt = Number(info?.tokenAmount?.uiAmountString ?? info?.tokenAmount?.uiAmount ?? 0);
+    if (info?.mint && amt > 0) byMint.set(info.mint, (byMint.get(info.mint) || 0) + amt);
+  }
+  const meta = await splMeta([...byMint.keys()]);
+  for (const [mint, amt] of byMint) {
+    const m = meta.get(mint);
+    holdings.push({ network: "solana", symbol: m?.s || mint.slice(0, 6) + "…", name: m?.n || null, contract: mint, amount: amt, price_usd: m?.p ?? null });
+  }
+
+  // movimentações: últimas 300 transações (variação de SOL e de cada token do dono em cada uma)
+  const sigs: any[] = [];
+  let before: string | undefined;
+  while (sigs.length < 300) {
+    const page = await solRpc("getSignaturesForAddress", [owner, { limit: 100, ...(before ? { before } : {}) }]);
+    if (!page?.length) break;
+    sigs.push(...page.filter((s: any) => !s.err));
+    before = page[page.length - 1].signature;
+    if (page.length < 100) break;
+  }
+  const txs: Tx[] = [];
+  const allMints = new Set<string>();
+  const parsed: any[] = [];
+  for (const s of sigs) {
+    try {
+      const t = await solRpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
+      if (t) { parsed.push([s, t]); for (const b of [...(t.meta?.preTokenBalances || []), ...(t.meta?.postTokenBalances || [])]) if (b.owner === owner) allMints.add(b.mint); }
+    } catch { /* transação ilegível: pula */ }
+  }
+  const tmeta = await splMeta([...allMints].filter((m) => !meta.has(m)));
+  for (const [k, v] of meta) tmeta.set(k, v);
+  for (const [s, t] of parsed) {
+    const ts = t.blockTime ? new Date(t.blockTime * 1000).toISOString() : null;
+    const keys = (t.transaction?.message?.accountKeys || []).map((k: any) => (typeof k === "string" ? k : k.pubkey));
+    const i = keys.indexOf(owner);
+    const url = `https://solscan.io/tx/${s.signature}`;
+    if (i >= 0) {
+      const fee = i === 0 ? Number(t.meta?.fee || 0) : 0; // taxa paga pelo dono não é transferência
+      const d = (Number(t.meta?.postBalances?.[i] ?? 0) - Number(t.meta?.preBalances?.[i] ?? 0) + fee) / 1e9;
+      if (Math.abs(d) >= 1e-9) {
+        // contraparte: a outra conta com variação de sinal oposto (transferência simples)
+        let cp: string | null = null;
+        (t.meta?.postBalances || []).forEach((pb: number, j: number) => { if (j !== i && Math.sign(pb - t.meta.preBalances[j]) === -Math.sign(d) && !cp) cp = keys[j]; });
+        txs.push({ network: "solana", tx_hash: s.signature, ts, direction: d > 0 ? "in" : "out", symbol: "SOL", amount: Math.abs(d), counterparty: cp, url });
+      }
+    }
+    const pre = new Map<string, number>(), post = new Map<string, number>();
+    for (const b of t.meta?.preTokenBalances || []) if (b.owner === owner) pre.set(b.mint, (pre.get(b.mint) || 0) + Number(b.uiTokenAmount?.uiAmountString || 0));
+    for (const b of t.meta?.postTokenBalances || []) if (b.owner === owner) post.set(b.mint, (post.get(b.mint) || 0) + Number(b.uiTokenAmount?.uiAmountString || 0));
+    for (const mint of new Set([...pre.keys(), ...post.keys()])) {
+      const d = (post.get(mint) || 0) - (pre.get(mint) || 0);
+      if (Math.abs(d) < 1e-12) continue;
+      const m = tmeta.get(mint);
+      txs.push({ network: "solana", tx_hash: s.signature, ts, direction: d > 0 ? "in" : "out", symbol: m?.s || mint.slice(0, 6) + "…", amount: Math.abs(d), counterparty: null, url });
+    }
+  }
+  return { holdings, txs };
+}

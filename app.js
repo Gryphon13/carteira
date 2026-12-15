@@ -45,7 +45,7 @@ function saveFilters() {
 }
 const STABLE = new Set(["USDT", "USDC", "FDUSD", "BUSD", "DAI", "TUSD", "USDP", "USD1", "USDE", "PYUSD"]);
 const NET = {
-  bitcoin: "Bitcoin", cardano: "Cardano", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
+  bitcoin: "Bitcoin", cardano: "Cardano", solana: "Solana", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
   "eth-mainnet": "Ethereum", "bnb-mainnet": "BSC", "matic-mainnet": "Polygon", "arb-mainnet": "Arbitrum",
   "opt-mainnet": "Optimism", "base-mainnet": "Base", "avax-mainnet": "Avalanche", "linea-mainnet": "Linea",
   "zksync-mainnet": "zkSync", "scroll-mainnet": "Scroll",
@@ -53,7 +53,7 @@ const NET = {
 };
 const EVM_NETS = ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet", "avax-mainnet", "linea-mainnet", "zksync-mainnet", "scroll-mainnet"];
 const EVM_DEFAULT = ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet"];
-const KIND = { evm: "EVM", btc: "Bitcoin", cardano: "Cardano", polkadot: "Polkadot", binance: "Binance", cryptocom: "Crypto.com" };
+const KIND = { evm: "EVM", btc: "Bitcoin", cardano: "Cardano", solana: "Solana", polkadot: "Polkadot", binance: "Binance", cryptocom: "Crypto.com" };
 
 function store(k, v) {
   try {
@@ -918,7 +918,7 @@ function assetMovs(sym) {
   }
   return out;
 }
-const shortAddr = (t) => (t || "").replace(/0x[0-9a-fA-F]{20,}|[13][a-km-zA-HJ-NP-Z1-9]{30,}|bc1[0-9a-z]{30,}|addr1[0-9a-z]{40,}/g, (m) => m.slice(0, 8) + "…" + m.slice(-6));
+const shortAddr = (t) => (t || "").replace(/0x[0-9a-fA-F]{20,}|[1-9A-HJ-NP-Za-km-z]{32,44}|bc1[0-9a-z]{30,}|addr1[0-9a-z]{40,}/g, (m) => m.slice(0, 8) + "…" + m.slice(-6));
 function unitFmt(v, asset) {
   if (v == null || !isFinite(v)) return "—";
   if (STABLE.has(asset)) return price(v, "USD");
@@ -2649,13 +2649,14 @@ const HINTS = {
   btc: "Cole a chave pública da conta (zpub…, ypub…, xpub… ou o descritor tr(…) da conta Taproot do Trezor Suite). Um endereço bc1… avulso também funciona. A chave pública só permite ver saldos.",
   cardano: "Endereço addr1… ou o endereço de stake stake1… (pega todos os endereços da carteira).",
   polkadot: "Endereço Polkadot (começa com 1…). Soma a rede principal e o Asset Hub.",
+  solana: "Endereço Solana (letras e números, 32 a 44 caracteres, sem 0x — copie em Receber › Solana na Trust/Phantom). Lê SOL, tokens e as últimas 300 transações.",
   binance: "Não precisa de endereço: usa a chave só de leitura guardada no Supabase.",
 };
 function renderWalletForm() {
   const k = $("#w-kind").value;
   $("#w-hint").textContent = HINTS[k];
   $("#w-addr-wrap").classList.toggle("hidden", k === "binance");
-  $("#w-address").placeholder = { evm: "0x…", btc: "zpub… ou bc1…", cardano: "addr1… ou stake1…", polkadot: "1…" }[k] || "";
+  $("#w-address").placeholder = { evm: "0x…", btc: "zpub… ou bc1…", cardano: "addr1… ou stake1…", polkadot: "1…", solana: "Ex.: 7xKX…" }[k] || "";
   $("#w-nets").innerHTML = k === "evm"
     ? EVM_NETS.map((n) => `<label><input type="checkbox" value="${n}" ${EVM_DEFAULT.includes(n) ? "checked" : ""}/> ${NET[n]}</label>`).join("")
     : "";
@@ -3812,7 +3813,8 @@ function bind() {
     const kind = $("#w-kind").value;
     const address = $("#w-address").value.trim();
     if (kind !== "binance" && !address) return alertMsg("Informe o endereço ou a chave pública.");
-    if (kind === "evm" && !/^0x[0-9a-fA-F]{40}$/.test(address)) return alertMsg("Endereço EVM inválido (deve ser 0x seguido de 40 caracteres).");
+    if (kind === "evm" && !/^0x[0-9a-fA-F]{40}$/.test(address)) return alertMsg(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) ? "Esse parece um endereço Solana: escolha o tipo “Solana” acima." : "Endereço EVM inválido (deve ser 0x seguido de 40 caracteres).");
+    if (kind === "solana" && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) return alertMsg("Endereço Solana inválido (32 a 44 letras e números, sem 0, O, I e l).");
     const networks = kind === "evm" ? [...document.querySelectorAll("#w-nets input:checked")].map((i) => i.value) : [];
     const { data, error } = await sb.from("wallets").insert({ kind, label: $("#w-label").value.trim(), address: kind === "binance" ? null : address, networks }).select().single();
     if (error) return alertMsg(error.message);
