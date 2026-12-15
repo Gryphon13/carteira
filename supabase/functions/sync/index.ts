@@ -216,7 +216,7 @@ Deno.serve(async (req) => {
         const t0 = Date.now();
         try {
           const r = await runWallet(body.teste);
-          return json({ ms: Date.now() - t0, holdings: body.semDetalhe ? r.holdings.length : r.holdings, txs: body.semDetalhe ? undefined : r.txs.slice(0, 5), n_txs: r.txs.length, leitura: r.leitura, aviso: r.aviso, dot_hist: dotHistErr || undefined });
+          return json({ ms: Date.now() - t0, holdings: body.semDetalhe ? r.holdings.length : r.holdings, txs: body.semDetalhe ? undefined : body.simbolo ? r.txs.filter((t: any) => String(t.symbol || "").toUpperCase().includes(String(body.simbolo).toUpperCase())) : r.txs.slice(0, 5), n_txs: r.txs.length, leitura: r.leitura, aviso: r.aviso, dot_hist: dotHistErr || undefined });
         } catch (e) {
           return json({ ms: Date.now() - t0, erro: String((e as Error).message || e) });
         }
