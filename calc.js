@@ -124,8 +124,21 @@ export function bizDaysBetween(a, b) {
 export function closeAtStrict(k, day, maxAge = 5) {
   if (!k || k.d0 == null) return null;
   const i = Math.round((day - k.d0) / DAY);
-  if (i < 0 || i > k.c.length - 1 + maxAge) return null;
-  return k.c[Math.min(i, k.c.length - 1)] ?? null;
+  if (i < 0) return null;
+  // idade pela última observação REAL (k.r: "1" real, "0" preenchido para o gráfico), não pela posição no vetor
+  let j = Math.min(i, k.c.length - 1);
+  if (typeof k.r === "string") while (j >= 0 && k.r[j] !== "1") j--;
+  if (j < 0 || i - j > maxAge) return null;
+  return k.c[j] ?? null;
+}
+// Idade (em dias) da cotação usada para o dia; null se não há observação real antes.
+export function closeAge(k, day) {
+  if (!k || k.d0 == null) return null;
+  const i = Math.round((day - k.d0) / DAY);
+  if (i < 0) return null;
+  let j = Math.min(i, k.c.length - 1);
+  if (typeof k.r === "string") while (j >= 0 && k.r[j] !== "1") j--;
+  return j < 0 ? null : i - j;
 }
 
 // ---------------------------------------------------------------- ano declarado × números de agora

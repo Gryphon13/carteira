@@ -1,5 +1,5 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
-import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared, parseBRL, compareInformed } from "./calc.js?v=5";
+import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared, parseBRL, compareInformed } from "./calc.js?v=6";
 import { isStab, isSolAddress } from "./regras.js?v=2";
 import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=3";
 
@@ -609,7 +609,9 @@ async function runSim() {
     };
     // Bitcoin e dólar conferidos separadamente: nenhum dos dois pode passar de 5 dias além do último dado real
     const btcBrl = (ms) => { const d = Math.floor(ms / DAY) * DAY, u = closeAtStrict(kb, d, 5), f = closeAtStrict(kf, d, 5); return u && f ? u * f : null; };
-    if (kb?.d0) cover["Bitcoin (Binance)"] = [kb.d0, kb.d0 + (kb.c.length - 1) * DAY];
+    const zeros = (k) => (typeof k?.r === "string" ? (k.r.match(/0/g) || []).length : 0);
+    if (kb?.d0) cover["Bitcoin (Binance)"] = [kb.d0, kb.d0 + (kb.c.length - 1) * DAY, zeros(kb), "dia(s) sem fechamento"];
+    if (kf?.d0) cover["Dólar para o Bitcoin (USDT/BRL Binance)"] = [kf.d0, kf.d0 + (kf.c.length - 1) * DAY, zeros(kf), "dia(s) sem fechamento"];
     const now = Date.now();
     const bm = [
       ["Só Bitcoin", btcBrl],
@@ -645,13 +647,14 @@ async function runSim() {
       ${res.map((r) => {
         if (r.err) return `<tr><td>${r.name}</td><td colspan="3" class="muted small">${r.err}</td></tr>`;
         const dts = (l) => l.slice(0, 4).map((x) => new Date(x.t).toLocaleDateString("pt-BR")).join(", ") + (l.length > 4 ? ` e mais ${l.length - 4}` : "");
+        const all = r.miss.length > 4 ? `<details class="small"><summary>ver os ${r.miss.length} movimentos sem referência</summary>${r.miss.map((x) => `${new Date(x.t).toLocaleDateString("pt-BR")} (${M(Math.abs(x.v))} ${x.v < 0 ? "colocado" : "retirado"})`).join(" · ")}</details>` : "";
         const why = [r.miss.length ? `${r.miss.length} movimento(s) sem cotação (${dts(r.miss)})` : "", r.short.length ? `retirada maior que o saldo simulado em ${r.short.length} data(s) (${dts(r.short)}): faltariam ${M(r.short.reduce((a, x) => a + x.falta, 0))}` : ""].filter(Boolean).join("; ");
         return r.ok
           ? `<tr><td>${r.name}</td><td>${M(r.val)}</td><td class="${cls(r.val - real)}">${S.hide ? MASK : sgnG(r.val - real, (v) => money(v, "BRL"))}</td><td class="${cls(r.ir)}">${r.ir != null ? pct(r.ir) : "—"}</td></tr>`
-          : `<tr><td>${r.name}<div class="nets-small err">não comparável: ${why}</div></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>`;
+          : `<tr><td>${r.name}<div class="nets-small err">não comparável: ${why}</div>${all}</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>`;
       }).join("")}
     </table></div>
-    <p class="muted small">Período coberto por cada série: ${Object.entries(cover).map(([n, c]) => `${esc(n)} ${c ? `${new Date(c[0]).toLocaleDateString("pt-BR")} a ${new Date(c[1]).toLocaleDateString("pt-BR")}${c[2] ? ` (<span class="err">${c[2]} dia(s) útil(eis) sem dado</span>)` : ""}` : "sem dados"}`).join(" · ")}. Cotação com mais de 5 dias de atraso conta como ausente; o CDI é conferido dia útil a dia útil (calendário da B3).</p>
+    <p class="muted small">Período coberto por cada série: ${Object.entries(cover).map(([n, c]) => `${esc(n)} ${c ? `${new Date(c[0]).toLocaleDateString("pt-BR")} a ${new Date(c[1]).toLocaleDateString("pt-BR")}${c[2] ? ` (<span class="err">${c[2]} ${c[3] || "dia(s) útil(eis) sem dado"}</span>)` : ""}` : "sem dados"}`).join(" · ")}. Cotação com mais de 5 dias de atraso conta como ausente; o CDI é conferido dia útil a dia útil (calendário da B3).</p>
     <p class="muted small">Mesmas datas e valores em reais dos aportes e retiradas da seção Desempenho (${flows.length} movimentos desde ${new Date(flows[0].t).toLocaleDateString("pt-BR")}). Sem impostos, taxas e come-cotas — o CDI real, líquido de IR, rende menos. Não é recomendação: o passado não garante o futuro.</p>`;
   } catch (e) {
     $("#sim-box").innerHTML = `<p class="err">Não consegui simular: ${esc(e.message || e)}</p>`;
@@ -1464,8 +1467,10 @@ async function dailyCloses(pair, from) {
   let k = kLoad(pair);
   if (k?.none) { if (Date.now() - k.at < 7 * DAY) return null; k = null; }
   if (k && k.from > from) k = null; // precisa de mais passado
+  if (k && typeof k.r !== "string") k = null; // cache antigo sem a marca de dia real: baixa de novo
   if (k && k.at > Date.now() - 6 * 3600e3 && k.d0 + (k.c.length - 1) * DAY >= today - DAY) return k;
-  if (!k) k = { from, d0: null, c: [] };
+  if (!k) k = { from, d0: null, c: [], r: "" };
+  const real = k.r.split(""); // "1" = fechamento real daquele dia; "0" = dia sem dado, preenchido só para o gráfico
   let start = k.d0 != null ? k.d0 + Math.max(0, k.c.length - 2) * DAY : from;
   for (let guard = 0; guard < 10 && start <= today; guard++) {
     const r = await fetch(`${KLINES}?symbol=${pair}&interval=1d&startTime=${start}&limit=1000`);
@@ -1475,13 +1480,17 @@ async function dailyCloses(pair, from) {
     if (!rows.length) break;
     for (const x of rows) {
       if (k.d0 == null) k.d0 = x[0];
-      k.c[Math.round((x[0] - k.d0) / DAY)] = Number(Number(x[4]).toPrecision(6));
+      const i = Math.round((x[0] - k.d0) / DAY);
+      k.c[i] = Number(Number(x[4]).toPrecision(6));
+      real[i] = "1";
     }
     start = rows[rows.length - 1][0] + DAY;
     if (rows.length < 1000) break;
   }
   if (k.d0 == null) { kSave(pair, { none: 1, at: Date.now() }); return null; }
+  for (let i = 0; i < k.c.length; i++) if (real[i] !== "1") real[i] = "0";
   for (let i = 1; i < k.c.length; i++) if (k.c[i] == null) k.c[i] = k.c[i - 1];
+  k.r = real.join("");
   k.at = Date.now();
   kSave(pair, k);
   return k;

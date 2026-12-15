@@ -1,7 +1,7 @@
 // Testes com dados fictícios. Rodar: node --experimental-strip-types --test tests/calc.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pnlFor, xirr, twr, compareDeclared, closeAtStrict, cdiGaps, bizDaysBetween, parseBRL, compareInformed } from "../calc.js";
+import { pnlFor, xirr, twr, compareDeclared, closeAtStrict, cdiGaps, bizDaysBetween, parseBRL, compareInformed, closeAge } from "../calc.js";
 import { buildTransfers, norm, isStab } from "../supabase/functions/historico/transfers.ts";
 
 const D = 86400e3, H = 3600e3;
@@ -309,4 +309,21 @@ test("5ª: informado × calculado é comparado à parte", () => {
   assert.deepEqual(compareInformed({ lucro: 9180.02, bens: null }, { lucro: 9180.02, bens: 5 }), []);
   const d = compareInformed({ lucro: 9180, bens: 500 }, { lucro: 9180.02, bens: null });
   assert.deepEqual(d, [{ campo: "lucro", informado: 9180, calculado: 9180.02, dif: -0.02 }, { campo: "custo em 31/12", informado: 500, calculado: null, dif: null }]);
+});
+
+test("5ª: cotação preenchida para o gráfico não conta como dado real (idade pela data original)", () => {
+  const D = 86400000;
+  // dia 0 = 100, dias 1 a 9 sem dado (preenchidos com 100 no vetor), dia 10 = 105
+  const k = { d0: 0, c: [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 105], r: "10000000001" };
+  assert.equal(closeAtStrict(k, 3 * D, 5), 100);
+  assert.equal(closeAtStrict(k, 5 * D, 5), 100);
+  assert.equal(closeAtStrict(k, 6 * D, 5), null);
+  assert.equal(closeAtStrict(k, 9 * D, 5), null, "o dia 9 tinha dado de 9 dias");
+  assert.equal(closeAtStrict(k, 10 * D, 5), 105);
+  assert.equal(closeAtStrict(k, 15 * D, 5), 105);
+  assert.equal(closeAtStrict(k, 16 * D, 5), null);
+  assert.equal(closeAge(k, 9 * D), 9);
+  assert.equal(closeAge(k, -D), null);
+  // só o primeiro dia real: o 20º dia é recusado
+  assert.equal(closeAtStrict({ d0: 0, c: [100], r: "1" }, 20 * D, 5), null);
 });
