@@ -2859,6 +2859,7 @@ function renderCadastros() {
         <button class="btn small" data-act="sync" data-id="${w.id}">Atualizar</button>
         ${w.kind === "cryptocom" ? `<button class="btn small" data-act="cdc" data-id="${w.id}">Importar extrato (CSV)</button>` : ""}
         ${w.kind === "binance" ? `<button class="btn small" data-act="hist" data-id="${w.id}">Importar histórico</button><button class="btn small" data-act="csv" data-id="${w.id}" title="Para operações antigas que a API da Binance não devolve">Importar extrato (CSV)</button>` : ""}
+        <button class="btn small ghost" data-act="rename" data-id="${w.id}">Renomear</button>
         <button class="btn small ghost" data-act="toggle" data-id="${w.id}">${w.active ? "Desativar" : "Ativar"}</button>
         <button class="btn small ghost danger" data-act="del" data-id="${w.id}">Excluir</button>
       </div>`;
@@ -3918,6 +3919,7 @@ function bind() {
     if (!b) return;
     const w = S.wallets.find((x) => x.id === b.dataset.id);
     if (b.dataset.act === "sync") return runSync(w.id, b);
+    if (b.dataset.act === "rename") return renameWallet(w);
     if (b.dataset.act === "hist") return runHist(b);
     if (b.dataset.act === "csv") return $("#csv-file").click();
     if (b.dataset.act === "cdc") return $("#cdc-file").click();
@@ -4046,6 +4048,44 @@ function alertMsg(text) {
   rep.classList.remove("hidden");
   rep.innerHTML = `<div class="err">${esc(text)}</div>`;
   rep.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+// Pede um texto num quadro (Enter confirma, Esc cancela). Devolve o texto ou null.
+function promptBox(title, value, opt = {}) {
+  return new Promise((resolve) => {
+    const d = document.createElement("div");
+    d.className = "modal";
+    d.innerHTML = `<div class="modal-card" style="max-width:420px"><p><b>${esc(title)}</b></p>
+      <input type="text" maxlength="${opt.max || 60}" style="width:100%" value="${esc(value || "")}" />
+      ${opt.hint ? `<p class="muted small">${esc(opt.hint)}</p>` : ""}
+      <div class="row-btns"><button class="btn" data-v="1">${esc(opt.ok || "Salvar")}</button><button class="btn ghost" data-v="0">Cancelar</button></div></div>`;
+    const inp = d.querySelector("input");
+    const done = (v) => { d.remove(); resolve(v); };
+    d.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (b) return done(b.dataset.v === "1" ? inp.value : null);
+      if (e.target === d) done(null);
+    });
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") done(inp.value); if (e.key === "Escape") done(null); });
+    document.body.appendChild(d);
+    inp.focus(); inp.select();
+  });
+}
+// Renomeia a carteira: nome, saldos e movimentações mudam juntos no servidor; filtros salvos acompanham
+async function renameWallet(w) {
+  const v = await promptBox(`Novo nome para “${w.label}”`, w.label, { hint: "Muda em todo o app: painel, filtros, movimentações e Imposto de Renda. O custo e o histórico não mudam.", ok: "Renomear" });
+  if (v == null) return;
+  const novo = v.trim();
+  if (!novo || novo === w.label) return;
+  const { data, error } = await sb.rpc("rename_wallet", { p_wallet: w.id, p_label: novo });
+  if (error) return toast(`✗ ${esc(error.message)}`, "err");
+  const old = w.label;
+  w.label = data || novo;
+  for (const h of S.holdings) if (h.wallet_id === w.id) h.source = w.label;
+  for (const t of S.txs || []) if (t.wallet_id === w.id) t.source = w.label;
+  if (S.filters.locals.includes(old)) { S.filters.locals = S.filters.locals.map((x) => (x === old ? w.label : x)); saveFilters(); }
+  if (Array.isArray(S.movSrc)) S.movSrc = S.movSrc.map((x) => (x === old ? w.label : x));
+  toast(`✓ “${esc(old)}” agora se chama “${esc(w.label)}”.`);
+  renderAll();
 }
 function confirmBox(text, opt = {}) {
   return new Promise((resolve) => {
