@@ -1,7 +1,7 @@
 // Testes com dados fictícios. Rodar: node --experimental-strip-types --test tests/calc.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pnlFor, xirr, twr, compareDeclared, closeAtStrict, cdiGaps, bizDaysBetween } from "../calc.js";
+import { pnlFor, xirr, twr, compareDeclared, closeAtStrict, cdiGaps, bizDaysBetween, parseBRL, compareInformed } from "../calc.js";
 import { buildTransfers, norm, isStab } from "../supabase/functions/historico/transfers.ts";
 
 const D = 86400e3, H = 3600e3;
@@ -293,4 +293,20 @@ test("4ª: backup v3 exige a tabela de declarações; arquivo v2 continua comple
   assert.equal((await openBackup(JSON.stringify(v3))).completo, false);
   const v2 = await buildBackup(mk(BK_EXPECTED[2])); v2.versao = 2;
   assert.equal((await openBackup(JSON.stringify(v2))).completo, true);
+});
+
+test("5ª: valor digitado — formato brasileiro aceito, internacional recusado, nunca multiplicado", () => {
+  const ok = (s, v) => assert.deepEqual(parseBRL(s), { ok: true, v }, s);
+  ok("500,99", 500.99); ok("1.234,56", 1234.56); ok("1234,56", 1234.56); ok("1.000", 1000); ok("12.345.678,9", 12345678.9);
+  ok("-38.862,12", -38862.12); ok("−144,80", -144.8); ok("R$ 9.180,02", 9180.02); ok("0,01", 0.01); ok("7", 7);
+  ok("", null); ok("   ", null); ok(null, null);
+  for (const s of ["500.99", "1234.56", "1,234.56", "-12.5"]) { const r = parseBRL(s); assert.equal(r.ok, false, s); assert.match(r.erro, /internacional/); }
+  for (const s of ["abc", "1.23,4", "12,345", "1..2", "1.2345,00", ","]) assert.equal(parseBRL(s).ok, false, s);
+});
+
+test("5ª: informado × calculado é comparado à parte", () => {
+  assert.deepEqual(compareInformed(null, { lucro: 1 }), []);
+  assert.deepEqual(compareInformed({ lucro: 9180.02, bens: null }, { lucro: 9180.02, bens: 5 }), []);
+  const d = compareInformed({ lucro: 9180, bens: 500 }, { lucro: 9180.02, bens: null });
+  assert.deepEqual(d, [{ campo: "lucro", informado: 9180, calculado: 9180.02, dif: -0.02 }, { campo: "custo em 31/12", informado: 500, calculado: null, dif: null }]);
 });

@@ -76,7 +76,7 @@ async function syncUser(userId: string, onlyWallet?: string) {
   try {
     const r = await syncUserInner(userId, onlyWallet);
     await admin.from("sync_runs").insert({ user_id: userId, fn: "sync", ms: Date.now() - t0, ok: !r.carteiras.some((c: any) => c.ok === false || c.aviso),
-      summary: { carteiras: r.carteiras.map((c: any) => ({ c: c.carteira, ok: c.ok !== false, e: c.erro ?? c.aviso ?? undefined })), total_usd: r.total_usd, so: onlyWallet ?? undefined } });
+      summary: { carteiras: r.carteiras.map((c: any) => ({ c: c.carteira, ok: c.ok !== false, e: c.erro ?? c.aviso ?? undefined, l: c.leitura ?? undefined })), total_usd: r.total_usd, so: onlyWallet ?? undefined } });
     return r;
   } catch (e) {
     await admin.from("sync_runs").insert({ user_id: userId, fn: "sync", ms: Date.now() - t0, ok: false, summary: { erro: String((e as Error).message || e) } });
@@ -156,8 +156,9 @@ async function syncUserInner(userId: string, onlyWallet?: string) {
       });
       if (e2) { report.push({ carteira: w.label, aviso: `movimentações: ${e2.message}` }); break; }
     }
+    const avisos = [r.partial?.length ? `não consegui ler ${r.partial.join(", ")} agora: mantive o saldo anterior dessa parte` : null, r.aviso || null].filter(Boolean);
     report.push({ carteira: w.label, ok: true, ativos: rows.length, movimentacoes: txs.length, ms,
-      ...(r.partial?.length ? { aviso: `não consegui ler ${r.partial.join(", ")} agora: mantive o saldo anterior dessa parte` } : {}) });
+      ...(r.leitura ? { leitura: r.leitura } : {}), ...(avisos.length ? { aviso: avisos.join("; ") } : {}) });
   }
 
   // Carteiras desativadas saem do patrimônio
@@ -213,7 +214,7 @@ Deno.serve(async (req) => {
         const t0 = Date.now();
         try {
           const r = await runWallet(body.teste);
-          return json({ ms: Date.now() - t0, holdings: r.holdings, txs: r.txs.slice(0, 5), n_txs: r.txs.length, dot_hist: dotHistErr || undefined });
+          return json({ ms: Date.now() - t0, holdings: body.semDetalhe ? r.holdings.length : r.holdings, txs: body.semDetalhe ? undefined : r.txs.slice(0, 5), n_txs: r.txs.length, leitura: r.leitura, aviso: r.aviso, dot_hist: dotHistErr || undefined });
         } catch (e) {
           return json({ ms: Date.now() - t0, erro: String((e as Error).message || e) });
         }

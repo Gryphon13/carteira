@@ -3,6 +3,7 @@ import { HDKey } from "npm:@scure/bip32@1.6.2";
 import * as btc from "npm:@scure/btc-signer@1.6.0";
 import { base58 } from "npm:@scure/base@1.1.9";
 import { blake2b } from "npm:@noble/hashes@1.5.0/blake2b";
+import { isSolAddress } from "../../../regras.js";
 
 export type Holding = {
   network: string;
@@ -23,7 +24,7 @@ export type Tx = {
   url?: string | null;
 };
 // partial: redes cujo saldo não pôde ser lido agora (o servidor mantém o saldo anterior delas)
-export type Result = { holdings: Holding[]; txs: Tx[]; meta?: any; partial?: string[] };
+export type Result = { holdings: Holding[]; txs: Tx[]; meta?: any; partial?: string[]; aviso?: string; leitura?: any };
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -578,7 +579,7 @@ const SPL_KNOWN: Record<string, { s: string; n: string }> = {
   HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: { s: "PYTH", n: "Pyth Network" },
   EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: { s: "WIF", n: "dogwifhat" },
 };
-export const isSolAddress = (a: string) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(String(a || "").trim());
+export { isSolAddress };
 
 async function solRpc(method: string, params: any[]): Promise<any> {
   const key = Deno.env.get("ALCHEMY_API_KEY");
@@ -595,25 +596,30 @@ async function solRpc(method: string, params: any[]): Promise<any> {
 }
 
 // nome e preço dos tokens pelo catálogo público da Jupiter (sem chave); sem resposta = só o endereço do token
-async function splMeta(mints: string[]): Promise<Map<string, { s: string; n: string; p: number | null }>> {
-  const out = new Map<string, { s: string; n: string; p: number | null }>();
-  for (const m of mints) if (SPL_KNOWN[m]) out.set(m, { ...SPL_KNOWN[m], p: null });
+async function splMeta(mints: string[]): Promise<Map<string, { s: string; n: string; p: number | null; v?: boolean }>> {
+  const out = new Map<string, { s: string; n: string; p: number | null; v?: boolean }>();
+  for (const m of mints) if (SPL_KNOWN[m]) out.set(m, { ...SPL_KNOWN[m], p: null, v: true });
   const ask = mints; // nome conhecido fica; preço vem do catálogo
   for (let i = 0; i < ask.length; i += 50) {
     try {
       const r = await fetchJson(`https://lite-api.jup.ag/tokens/v2/search?query=${ask.slice(i, i + 50).join(",")}`);
       for (const t of Array.isArray(r) ? r : []) {
         const prev = out.get(t.id);
-        out.set(t.id, { s: prev?.s || String(t.symbol || "").toUpperCase(), n: prev?.n || t.name || null, p: Number(t.usdPrice) || null });
+        out.set(t.id, { s: prev?.s || String(t.symbol || "").toUpperCase(), n: prev?.n || t.name || null, p: Number(t.usdPrice) || null, v: !!prev?.v || t.isVerified === true || (Array.isArray(t.tags) && t.tags.includes("verified")) });
       }
     } catch { /* catálogo fora do ar: segue sem nome/preço */ }
   }
   return out;
 }
 
+// Token da Solana: o símbolo só é usado puro quando o token é conhecido/verificado; senão leva o começo do
+// identificador (mint), para um "USDC" falso não se misturar com o verdadeiro no preço médio.
+const solSym = (mint: string, m?: { s: string; v?: boolean }) => !m?.s ? mint.slice(0, 6) + "…" : m.v ? m.s : `${m.s}·${mint.slice(0, 4)}`;
+export const SOL_LIMIT = 300;
+
 export async function solana(address: string): Promise<Result> {
   const owner = String(address || "").trim();
-  if (!isSolAddress(owner)) throw new Error("endereço Solana inválido");
+  if (!isSolAddress(owner)) throw new Error("endereço Solana inválido (precisa decodificar em 32 bytes)");
   const holdings: Holding[] = [];
   // saldo em SOL (lamports) e contas de token (SPL e Token-2022)
   const bal = await solRpc("getBalance", [owner, { commitment: "confirmed" }]);
@@ -633,33 +639,59 @@ export async function solana(address: string): Promise<Result> {
   const meta = await splMeta([...byMint.keys()]);
   for (const [mint, amt] of byMint) {
     const m = meta.get(mint);
-    holdings.push({ network: "solana", symbol: m?.s || mint.slice(0, 6) + "…", name: m?.n || null, contract: mint, amount: amt, price_usd: m?.p ?? null });
+    holdings.push({ network: "solana", symbol: solSym(mint, m), name: m?.n || null, contract: mint, amount: amt, price_usd: m?.p ?? null });
   }
 
-  // movimentações: últimas 300 transações (variação de SOL e de cada token do dono em cada uma)
-  const sigs: any[] = [];
-  let before: string | undefined;
-  while (sigs.length < 300) {
-    const page = await solRpc("getSignaturesForAddress", [owner, { limit: 100, ...(before ? { before } : {}) }]);
-    if (!page?.length) break;
-    sigs.push(...page.filter((s: any) => !s.err));
-    before = page[page.length - 1].signature;
-    if (page.length < 100) break;
+  // movimentações: assinaturas do endereço principal e de cada conta de token (uma entrada de token
+  // costuma citar só a conta de token, não o dono). Junta, ordena pela mais recente e corta em 300 ANTES
+  // de buscar os detalhes. Falhas são contadas: leitura incompleta vira aviso ("parcial"), não "ok".
+  const leitura: any = { assinaturas_principal: 0, contas_token: accts.length, assinaturas_contas_token: 0, lidas: 0, falhas: 0, falhas_listagem: 0, cortado: false, historico_anterior: false };
+  const bySig = new Map<string, any>();
+  const listSigs = async (addr: string, pages: number) => {
+    let before: string | undefined, n = 0;
+    for (let p = 0; p < pages; p++) {
+      const page = await solRpc("getSignaturesForAddress", [addr, { limit: 100, ...(before ? { before } : {}) }]);
+      if (!page?.length) return { n, mais: false };
+      for (const s of page) { n++; if (!s.err && !bySig.has(s.signature)) bySig.set(s.signature, s); }
+      before = page[page.length - 1].signature;
+      if (page.length < 100) return { n, mais: false };
+      if ([...bySig.values()].length >= SOL_LIMIT && addr === owner) return { n, mais: true };
+    }
+    return { n, mais: true };
+  };
+  const r0 = await listSigs(owner, 4); // falha aqui = erro da carteira inteira (o saldo anterior fica)
+  leitura.assinaturas_principal = r0.n;
+  if (r0.mais) leitura.historico_anterior = true;
+  for (const a of accts) {
+    try {
+      const r = await listSigs(a.pubkey, 1);
+      leitura.assinaturas_contas_token += r.n;
+      if (r.mais) leitura.historico_anterior = true;
+    } catch { leitura.falhas_listagem++; }
   }
+  let sigs = [...bySig.values()].sort((x, y) => (y.blockTime ?? 0) - (x.blockTime ?? 0));
+  if (sigs.length > SOL_LIMIT) { sigs = sigs.slice(0, SOL_LIMIT); leitura.cortado = true; leitura.historico_anterior = true; }
+  leitura.listadas = sigs.length;
+
   const txs: Tx[] = [];
   const allMints = new Set<string>();
   const parsed: any[] = [];
-  // 8 consultas por vez (sequencial demorava demais para carteiras com muitas transações)
+  const failed: any[] = [];
+  const getTx = (sig: string) => solRpc("getTransaction", [sig, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
+  const take = (s: any, t: any) => { parsed.push([s, t]); for (const b of [...(t.meta?.preTokenBalances || []), ...(t.meta?.postTokenBalances || [])]) if (b.owner === owner) allMints.add(b.mint); };
+  // 8 consultas por vez; as que falharem são tentadas de novo, uma a uma
   let next = 0;
   await Promise.all(Array.from({ length: 8 }, async () => {
     while (next < sigs.length) {
       const s = sigs[next++];
-      try {
-        const t = await solRpc("getTransaction", [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 0, commitment: "confirmed" }]);
-        if (t) { parsed.push([s, t]); for (const b of [...(t.meta?.preTokenBalances || []), ...(t.meta?.postTokenBalances || [])]) if (b.owner === owner) allMints.add(b.mint); }
-      } catch { /* transação ilegível: pula */ }
+      try { const t = await getTx(s.signature); if (t) take(s, t); else failed.push(s); } catch { failed.push(s); }
     }
   }));
+  const still: any[] = [];
+  for (const s of failed) { try { const t = await getTx(s.signature); if (t) take(s, t); else still.push(s); } catch { still.push(s); } }
+  leitura.lidas = parsed.length;
+  leitura.falhas = still.length;
+
   const tmeta = await splMeta([...allMints].filter((m) => !meta.has(m)));
   for (const [k, v] of meta) tmeta.set(k, v);
   for (const [s, t] of parsed) {
@@ -683,9 +715,12 @@ export async function solana(address: string): Promise<Result> {
     for (const mint of new Set([...pre.keys(), ...post.keys()])) {
       const d = (post.get(mint) || 0) - (pre.get(mint) || 0);
       if (Math.abs(d) < 1e-12) continue;
-      const m = tmeta.get(mint);
-      txs.push({ network: "solana", tx_hash: s.signature, ts, direction: d > 0 ? "in" : "out", symbol: m?.s || mint.slice(0, 6) + "…", amount: Math.abs(d), counterparty: null, url });
+      txs.push({ network: "solana", tx_hash: s.signature, ts, direction: d > 0 ? "in" : "out", symbol: solSym(mint, tmeta.get(mint)), amount: Math.abs(d), counterparty: null, url });
     }
   }
-  return { holdings, txs };
+  const avisos: string[] = [];
+  if (leitura.falhas) avisos.push(`${leitura.falhas} de ${leitura.listadas} transação(ões) não puderam ser lidas (tento de novo na próxima atualização)`);
+  if (leitura.falhas_listagem) avisos.push(`não consegui listar ${leitura.falhas_listagem} conta(s) de token`);
+  if (leitura.historico_anterior) avisos.push(`há histórico anterior às ${SOL_LIMIT} transações mais recentes (não lido)`);
+  return { holdings, txs, leitura, ...(avisos.length ? { aviso: avisos.join("; ") } : {}) };
 }

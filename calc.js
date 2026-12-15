@@ -158,3 +158,34 @@ export function compareDeclared(saved, now) {
     : campos.length || ativos.length ? "pequena" : "identico";
   return { status, campos, ativos, pend, regras };
 }
+
+// ---------------------------------------------------------------- valor em reais digitado (formato brasileiro)
+// Aceita "1.234,56", "1234,56", "500,99", "-12,30", "R$ 1.000". Recusa o que só faria sentido no formato
+// internacional ("500.99", "1,234.56") em vez de adivinhar. Vazio = null (campo opcional).
+export function parseBRL(input) {
+  let t = String(input ?? "").trim().replace(/^R\$\s*/i, "").replace(/\s+/g, "").replace(/^−/, "-");
+  if (!t) return { ok: true, v: null };
+  const neg = t.startsWith("-");
+  if (neg) t = t.slice(1);
+  let v = null;
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t)) v = Number(t.replace(/\./g, "").replace(",", "."));
+  else if (/^\d+(,\d{1,2})?$/.test(t)) v = Number(t.replace(",", "."));
+  else if (/^\d+\.\d{1,2}$/.test(t) || /^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(t))
+    return { ok: false, erro: `“${String(input).trim()}” parece estar no formato internacional. Use vírgula para os centavos (ex.: 1.234,56).` };
+  else return { ok: false, erro: `“${String(input).trim()}” não é um valor em reais válido (ex.: 1.234,56).` };
+  return { ok: true, v: neg ? -v : v };
+}
+
+// Valor que você informou × o que o app calculou (separado da comparação entre cálculos).
+export function compareInformed(informado, calculado) {
+  const out = [];
+  if (!informado) return out;
+  const cents = (v) => (v == null || !isFinite(Number(v)) ? null : Math.round(Number(v) * 100));
+  for (const [k, nome] of [["lucro", "lucro"], ["bens", "custo em 31/12"]]) {
+    const I = cents(informado[k]), C = cents(calculado?.[k]);
+    if (I == null) continue;
+    if (C == null) out.push({ campo: nome, informado: I / 100, calculado: null, dif: null });
+    else if (I !== C) out.push({ campo: nome, informado: I / 100, calculado: C / 100, dif: (I - C) / 100 });
+  }
+  return out;
+}

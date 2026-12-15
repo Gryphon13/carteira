@@ -1,6 +1,6 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
-import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared } from "./calc.js?v=4";
-import { isStab } from "./regras.js?v=1";
+import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared, parseBRL, compareInformed } from "./calc.js?v=5";
+import { isStab, isSolAddress } from "./regras.js?v=2";
 import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=3";
 
 // Endereço e chave pública do projeto (a chave pública é feita para ficar no navegador;
@@ -2270,6 +2270,8 @@ async function renderIRPend(Y, gains, stableGains) {
     const det = [...c.campos.map((x) => x.contagem ? `${x.campo} ${x.antes} → ${x.agora}` : `${x.campo} ${f(x.antes)} → ${f(x.agora)} (${x.dif > 0 ? "+" : ""}${brlFmt(x.dif)})`),
       ...c.ativos.slice(0, 8).map((x) => `${esc(x.ativo)}: ${qtyFmt(x.qtd_antes)} → ${qtyFmt(x.qtd_agora)}, custo ${f(x.custo_antes)} → ${f(x.custo_agora)}`)].join("; ");
     const reg = c.regras ? ` As regras de cálculo mudaram (${esc(c.regras.antes)} → ${esc(c.regras.agora)}).` : "";
+    const infDif = compareInformed(dec.informado, nowSnap);
+    if (infDif.length) items.push(["warn", `${Y}: o que você informou ter declarado não bate com o cálculo de agora — ${infDif.map((x) => x.calculado == null ? `${x.campo}: informado ${f(x.informado)}, calculado indisponível` : `${x.campo}: informado ${f(x.informado)} × calculado ${f(x.calculado)} (${x.dif > 0 ? "+" : ""}${brlFmt(x.dif)})`).join("; ")}. Isso é separado da comparação entre cálculos: dois cálculos iguais não confirmam o valor declarado.`]);
     if (c.status === "pendente") items.unshift(["warn", `${Y} declarado (${when}): <b>comparação pendente</b> — falta ${c.pend.join(", ")} para conferir.${inf}`]);
     else if (c.status === "diferente") items.unshift(["warn", `Os números de ${Y} <b>mudaram</b> desde a ${when}: ${det}.${reg}${inf} Veja o motivo antes de retificar.`]);
     else if (c.status === "pequena") items.push(["info", `${Y} declarado (${when}): só diferenças abaixo de R$ 1 — ${det}.${reg}${inf}`]);
@@ -2279,10 +2281,10 @@ async function renderIRPend(Y, gains, stableGains) {
   const decBtn = Y >= new Date().getFullYear() ? ""
     : !canReg ? `<p class="muted small">O registro de ${Y} como declarado aparece quando o custo em 31/12 terminar de ser calculado (abra o Painel uma vez e volte).</p>`
     : `<details class="ir-decl"><summary>${dec ? `Registrar nova versão da declaração de ${Y} (atual: versão ${dec.versao})` : `Registrar ${Y} como declarado`}</summary>
-        <p class="muted small">Guarda o que o app calculou agora — lucro ${f(lucroY)}, custo em 31/12 ${f(S.irBensTot)}${S.irBensIncompleto ? " (há ativo sem custo)" : ""}, ${gains.length} alienação(ões) e a composição por ativo — e, separado, o que você informar abaixo. Versões anteriores ficam guardadas.</p>
+        <p class="muted small">Guarda o que o app calculou agora — lucro ${f(lucroY)}, ${S.irBensIncompleto ? `subtotal conhecido do custo em 31/12 ${f(S.irBensTot)} (há ativo sem custo)` : `custo em 31/12 ${f(S.irBensTot)}`}, ${gains.length} alienação(ões) e a composição por ativo — e, separado, o que você informar abaixo. Versões anteriores ficam guardadas.</p>
         <div class="row-flex">
-          <input id="ir-inf-lucro" inputmode="decimal" placeholder="Lucro que você declarou (opcional)" />
-          <input id="ir-inf-bens" inputmode="decimal" placeholder="Custo em 31/12 que você declarou (opcional)" />
+          <input id="ir-inf-lucro" inputmode="decimal" placeholder="Lucro que você declarou (opcional, ex.: 1.234,56)" />
+          <input id="ir-inf-bens" inputmode="decimal" placeholder="Custo em 31/12 que você declarou (opcional, ex.: 1.234,56)" />
           <button class="btn small" type="button" id="ir-declare">Registrar versão ${(dec?.versao || 0) + 1}</button>
         </div>
         ${versions.length > 1 ? `<p class="muted small">Versões guardadas: ${versions.map((v) => `v${v.versao} (${new Date(v.registrado_em).toLocaleDateString("pt-BR")})`).join(", ")}.</p>` : ""}
@@ -2293,11 +2295,19 @@ async function renderIRPend(Y, gains, stableGains) {
     : '<p class="up">Nenhuma pendência encontrada para este ano.</p>') + decBtn;
   const btn = $("#ir-declare");
   if (btn) btn.onclick = async () => {
-    const num = (v) => { const t = String(v || "").trim().replace(/\./g, "").replace(",", "."); return t ? Number(t) : null; };
-    const inf = { lucro: num($("#ir-inf-lucro").value), bens: num($("#ir-inf-bens").value) };
-    if ([inf.lucro, inf.bens].some((v) => v != null && !isFinite(v))) return toast("Valor informado inválido.", "err");
+    const pl = parseBRL($("#ir-inf-lucro").value), pb = parseBRL($("#ir-inf-bens").value);
+    for (const [p, nome] of [[pl, "Lucro"], [pb, "Custo em 31/12"]]) if (!p.ok) return toast(`${nome}: ${esc(p.erro)}`, "err");
+    const inf = { lucro: pl.v, bens: pb.v };
     const versao = (dec?.versao || 0) + 1;
-    if (!(await confirmBox(`Registrar a versão ${versao} da declaração de ${Y}? Calculado agora: lucro ${f(lucroY)}, custo em 31/12 ${f(S.irBensTot)}.`))) return;
+    const bensLbl = S.irBensIncompleto ? "Custo em 31/12 (subtotal conhecido; há ativo sem custo)" : "Custo em 31/12";
+    const cell = (v) => (v == null ? '<span class="muted">não informado</span>' : brlFmt(v));
+    const html = `<p><b>Registrar a versão ${versao} da declaração de ${Y}?</b></p>
+      <table class="assets"><tr><th></th><th>Calculado pelo app</th><th>Informado por você</th></tr>
+        <tr><td>Lucro</td><td>${brlFmt(lucroY)}</td><td>${cell(inf.lucro)}</td></tr>
+        <tr><td>${bensLbl}</td><td>${brlFmt(S.irBensTot)}</td><td>${cell(inf.bens)}</td></tr>
+        <tr><td>Alienações</td><td>${gains.length}</td><td></td></tr></table>
+      <p class="muted small">Confira os valores que você digitou: é assim que serão gravados.</p>`;
+    if (!(await confirmBox(html, { html: true, ok: "Registrar" }))) return;
     const row = { user_id: S.user.id, year: Y, versao, regras: nowSnap.regras,
       calculado: { lucro: Math.round(lucroY * 100) / 100, bens: Math.round(S.irBensTot * 100) / 100, bens_incompleto: nowSnap.bens_incompleto, alienacoes: gains.length, composicao: nowSnap.composicao, regras: nowSnap.regras },
       informado: inf.lucro != null || inf.bens != null ? inf : null };
@@ -2417,7 +2427,7 @@ async function renderIR() {
     S.irBensTot = tot;
     S.irBensIncompleto = list.some((it) => it.cost == null); // custo desconhecido não é zero
     S.irBensList = list.map((it) => ({ ativo: it.sym, local: it.id || null, qtd: +Number(it.qty).toFixed(8), custo: it.cost != null ? Math.round(it.cost * 100) / 100 : null }));
-    $("#ir-bens-sum").textContent = `custo total em 31/12/${Y}: ${brlFmt(tot)}`;
+    $("#ir-bens-sum").textContent = S.irBensIncompleto ? `subtotal conhecido do custo em 31/12/${Y}: ${brlFmt(tot)} (há ativo sem custo)` : `custo total em 31/12/${Y}: ${brlFmt(tot)}`;
     const noCost = list.filter((it) => it.cost == null).map((it) => it.sym);
     S.irNoCost = list.filter((it) => it.cost == null && (bySym.get(it.sym) || 0) >= 0).map((it) => it.sym);
     $("#ir-bens-note").innerHTML = `<p>Um item por ativo e por local de custódia. <b>Localização (país):</b> Brasil para carteira própria; para corretora no exterior, o país da corretora. <b>CNPJ:</b> só para corretora brasileira (em branco para exterior e autocustódia). Na discriminação, copie o texto do botão.</p>`
@@ -2929,7 +2939,15 @@ function toast(html, kind = "ok", ms = 7000) {
   return el;
 }
 S.syncStatus = {};
+S.syncing = new Set();
 async function runSync(walletId, wbtn) {
+  // não dispara a mesma atualização duas vezes ao mesmo tempo (toque duplo / evento repetido)
+  const key = walletId || "*";
+  if (S.syncing.has(key) || S.syncing.has("*")) return;
+  S.syncing.add(key);
+  try { return await runSyncInner(walletId, wbtn); } finally { S.syncing.delete(key); }
+}
+async function runSyncInner(walletId, wbtn) {
   if (wbtn) { wbtn.disabled = true; wbtn.textContent = "Atualizando…"; }
   const wait = toast(walletId ? `Atualizando <b>${esc(S.wallets.find((w) => w.id === walletId)?.label || "carteira")}</b>…` : "Atualizando todas as carteiras… pode levar até um minuto.", "info", 0);
   const btn = $("#sync");
@@ -2951,7 +2969,7 @@ async function runSync(walletId, wbtn) {
       throw new Error(msg);
     }
     const lines = (data.carteiras || [])
-      .map((c) => c.ok ? `<div>✓ <b>${esc(c.carteira)}</b> <span class="muted">${c.ativos} ativo(s), ${c.movimentacoes} movimentação(ões)</span></div>`
+      .map((c) => c.ok ? `<div>${c.aviso ? "⚠" : "✓"} <b>${esc(c.carteira)}</b> <span class="muted">${c.ativos} ativo(s), ${c.movimentacoes} movimentação(ões)${c.leitura ? ` — ${c.leitura.lidas} de ${c.leitura.listadas} transação(ões) lidas` : ""}</span>${c.aviso ? `<div class="muted small">${esc(c.aviso)}</div>` : ""}</div>`
         : c.erro ? `<div class="err">✗ <b>${esc(c.carteira)}</b>: ${esc(c.erro)}</div>` : `<div class="muted">${esc(c.carteira)}: ${esc(c.aviso)}</div>`)
       .join("") || '<span class="muted">Nenhuma carteira ativa.</span>';
     rep.innerHTML = lines;
@@ -3767,7 +3785,7 @@ function bind() {
   $("#notify-box").addEventListener("click", async (e) => {
     const id = e.target.closest("button")?.id;
     if (id === "nt-new") {
-      if (S.prefs?.ntfy_topic && !(await confirmBox("Gerar outro canal? O celular precisará assinar o novo nome."))) return;
+      if (S.prefs?.ntfy_topic && !(await confirmBox("Gerar outro canal? O celular precisará assinar o novo nome.", { ok: "Gerar" }))) return;
       if (await savePrefs({ ntfy_topic: newTopic() })) toast("✓ Canal criado. Agora assine o nome dele no app ntfy.");
     } else if (id === "nt-off") {
       if (await savePrefs({ ntfy_topic: null })) toast("Avisos no celular desligados.", "info");
@@ -3867,10 +3885,14 @@ function bind() {
     const kind = $("#w-kind").value;
     const address = $("#w-address").value.trim();
     if (kind !== "binance" && !address) return alertMsg("Informe o endereço ou a chave pública.");
-    if (kind === "evm" && !/^0x[0-9a-fA-F]{40}$/.test(address)) return alertMsg(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) ? "Esse parece um endereço Solana: escolha o tipo “Solana” acima." : "Endereço EVM inválido (deve ser 0x seguido de 40 caracteres).");
-    if (kind === "solana" && !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) return alertMsg("Endereço Solana inválido (32 a 44 letras e números, sem 0, O, I e l).");
+    if (kind === "evm" && !/^0x[0-9a-fA-F]{40}$/.test(address)) return alertMsg(isSolAddress(address) ? "Esse parece um endereço Solana: escolha o tipo “Solana” acima." : "Endereço EVM inválido (deve ser 0x seguido de 40 caracteres).");
+    if (kind === "solana" && !isSolAddress(address)) return alertMsg("Endereço Solana inválido: precisa ter de 32 a 44 letras e números (sem 0, O, I e l) e corresponder a uma chave de 32 bytes. Copie de novo em Receber › Solana.");
+    const btnSub = e.submitter || $("#wallet-form button[type=submit]");
+    if (btnSub?.disabled) return;
+    if (btnSub) btnSub.disabled = true;
     const networks = kind === "evm" ? [...document.querySelectorAll("#w-nets input:checked")].map((i) => i.value) : [];
     const { data, error } = await sb.from("wallets").insert({ kind, label: $("#w-label").value.trim(), address: kind === "binance" ? null : address, networks }).select().single();
+    if (btnSub) btnSub.disabled = false;
     if (error) return alertMsg(error.message);
     e.target.reset();
     renderWalletForm();
@@ -4012,11 +4034,11 @@ function alertMsg(text) {
   rep.innerHTML = `<div class="err">${esc(text)}</div>`;
   rep.scrollIntoView({ behavior: "smooth", block: "center" });
 }
-function confirmBox(text) {
+function confirmBox(text, opt = {}) {
   return new Promise((resolve) => {
     const d = document.createElement("div");
     d.className = "modal";
-    d.innerHTML = `<div class="modal-card" style="max-width:420px"><p>${esc(text)}</p><div class="row-btns"><button class="btn danger" data-v="1">Excluir</button><button class="btn ghost" data-v="0">Cancelar</button></div></div>`;
+    d.innerHTML = `<div class="modal-card" style="max-width:${opt.html ? 520 : 420}px">${opt.html ? text : `<p>${esc(text)}</p>`}<div class="row-btns"><button class="btn ${opt.ok ? "" : "danger"}" data-v="1">${esc(opt.ok || "Excluir")}</button><button class="btn ghost" data-v="0">Cancelar</button></div></div>`;
     d.addEventListener("click", (e) => {
       const b = e.target.closest("button");
       if (!b && e.target !== d) return;

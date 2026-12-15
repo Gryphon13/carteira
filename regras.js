@@ -23,3 +23,18 @@ export const norm = (x) => {
 
 // pools de nomeação da Polkadot (staking): enviar para eles não é vender
 export const isStakingPool = (addr) => /^13UVJyLnbVp77Z2t6/.test(String(addr || ""));
+
+// Endereço Solana: base58 que decodifica em exatamente 32 bytes (chave pública ed25519).
+// Só o tamanho do texto não basta: "222…2" (32 caracteres) decodifica em menos bytes.
+const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+export function base58Bytes(s) {
+  s = String(s ?? "").trim();
+  if (!s || s.length > 64) return null;
+  let n = 0n;
+  for (const ch of s) { const v = B58.indexOf(ch); if (v < 0) return null; n = n * 58n + BigInt(v); }
+  const out = [];
+  while (n > 0n) { out.unshift(Number(n % 256n)); n /= 256n; }
+  for (const ch of s) { if (ch !== "1") break; out.unshift(0); } // cada "1" à esquerda é um byte zero
+  return out;
+}
+export const isSolAddress = (a) => { const b = base58Bytes(a); return !!b && b.length === 32 && String(a).trim().length >= 32 && String(a).trim().length <= 44; };
