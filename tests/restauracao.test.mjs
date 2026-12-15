@@ -1,4 +1,4 @@
-// Restauração num Postgres vazio (PGlite, em memória) com um backup fictício cifrado das 17 tabelas.
+// Restauração num Postgres vazio (PGlite, em memória) com um backup fictício cifrado das 18 tabelas (inclui ir_declaracoes com 2 versões).
 // Rodar: node --experimental-strip-types --test tests/restauracao.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,7 +33,7 @@ const tabelas = {
   ],
 };
 
-test("backup cifrado das 17 tabelas restaura num banco vazio e confere linha a linha", async () => {
+test("backup cifrado das 18 tabelas (com declarações em 2 versões) restaura num banco vazio e confere linha a linha", async () => {
   const text = await encryptBackup(await buildBackup(tabelas), "senha-de-teste");
   const res = await restore(text, "senha-de-teste", new PGlite());
   assert.equal(res.length, 18); // inclui ir_declaracoes preenchida (2 versões de 2025)
