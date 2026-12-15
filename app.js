@@ -1,6 +1,6 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
 import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared, parseBRL, compareInformed } from "./calc.js?v=7";
-import { isStab, isSolAddress } from "./regras.js?v=2";
+import { isStab, isSolAddress, isErdAddress } from "./regras.js?v=3";
 import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=3";
 
 // Endereço e chave pública do projeto (a chave pública é feita para ficar no navegador;
@@ -45,7 +45,7 @@ function saveFilters() {
 }
 const STABLE = new Set(["USDT", "USDC", "FDUSD", "BUSD", "DAI", "TUSD", "USDP", "USD1", "USDE", "PYUSD"]);
 const NET = {
-  bitcoin: "Bitcoin", cardano: "Cardano", solana: "Solana", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
+  bitcoin: "Bitcoin", cardano: "Cardano", solana: "Solana", multiversx: "MultiversX", "multiversx-staking": "MultiversX (staking)", polkadot: "Polkadot", "assethub-polkadot": "Polkadot Asset Hub",
   "eth-mainnet": "Ethereum", "bnb-mainnet": "BSC", "matic-mainnet": "Polygon", "arb-mainnet": "Arbitrum",
   "opt-mainnet": "Optimism", "base-mainnet": "Base", "avax-mainnet": "Avalanche", "linea-mainnet": "Linea",
   "zksync-mainnet": "zkSync", "scroll-mainnet": "Scroll",
@@ -53,7 +53,7 @@ const NET = {
 };
 const EVM_NETS = ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet", "avax-mainnet", "linea-mainnet", "zksync-mainnet", "scroll-mainnet"];
 const EVM_DEFAULT = ["eth-mainnet", "bnb-mainnet", "matic-mainnet", "arb-mainnet", "base-mainnet", "opt-mainnet"];
-const KIND = { evm: "EVM", btc: "Bitcoin", cardano: "Cardano", solana: "Solana", polkadot: "Polkadot", binance: "Binance", cryptocom: "Crypto.com" };
+const KIND = { evm: "EVM", btc: "Bitcoin", cardano: "Cardano", solana: "Solana", multiversx: "MultiversX", polkadot: "Polkadot", binance: "Binance", cryptocom: "Crypto.com" };
 
 function store(k, v) {
   try {
@@ -2725,6 +2725,7 @@ const HINTS = {
   btc: "Cole a chave pública da conta (zpub…, ypub…, xpub… ou o descritor tr(…) da conta Taproot do Trezor Suite). Um endereço bc1… avulso também funciona. A chave pública só permite ver saldos.",
   cardano: "Endereço addr1… ou o endereço de stake stake1… (pega todos os endereços da carteira).",
   polkadot: "Endereço Polkadot (começa com 1…). Soma a rede principal e o Asset Hub.",
+  multiversx: "Endereço MultiversX (antiga Elrond; app Maiar/xPortal): começa com erd1 e tem 62 caracteres. Um endereço 0x da MetaMask, mesmo criado com as mesmas palavras, é outra conta e não serve aqui. Onde achar: no xPortal (Receber), ou no histórico de saques de EGLD da Binance (endereço de destino). Lê EGLD, EGLD em staking, tokens e até 2.000 transferências.",
   solana: "Endereço Solana (letras e números, 32 a 44 caracteres, sem 0x — copie em Receber › Solana na Trust/Phantom). Lê SOL, tokens e as últimas 300 transações.",
   binance: "Não precisa de endereço: usa a chave só de leitura guardada no Supabase.",
 };
@@ -2732,7 +2733,7 @@ function renderWalletForm() {
   const k = $("#w-kind").value;
   $("#w-hint").textContent = HINTS[k];
   $("#w-addr-wrap").classList.toggle("hidden", k === "binance");
-  $("#w-address").placeholder = { evm: "0x…", btc: "zpub… ou bc1…", cardano: "addr1… ou stake1…", polkadot: "1…", solana: "Ex.: 7xKX…" }[k] || "";
+  $("#w-address").placeholder = { evm: "0x…", btc: "zpub… ou bc1…", cardano: "addr1… ou stake1…", polkadot: "1…", solana: "Ex.: 7xKX…", multiversx: "erd1…" }[k] || "";
   $("#w-nets").innerHTML = k === "evm"
     ? EVM_NETS.map((n) => `<label><input type="checkbox" value="${n}" ${EVM_DEFAULT.includes(n) ? "checked" : ""}/> ${NET[n]}</label>`).join("")
     : "";
@@ -3900,6 +3901,7 @@ function bind() {
     const address = $("#w-address").value.trim();
     if (kind !== "binance" && !address) return alertMsg("Informe o endereço ou a chave pública.");
     if (kind === "evm" && !/^0x[0-9a-fA-F]{40}$/.test(address)) return alertMsg(isSolAddress(address) ? "Esse parece um endereço Solana: escolha o tipo “Solana” acima." : "Endereço EVM inválido (deve ser 0x seguido de 40 caracteres).");
+    if (kind === "multiversx" && !isErdAddress(address)) return alertMsg(/^0x/i.test(address) ? "Esse é um endereço 0x (da MetaMask). Na MultiversX o endereço começa com erd1: a MetaMask, mesmo com as mesmas palavras, gera outra conta, que não tem o seu EGLD." : "Endereço MultiversX inválido: começa com erd1, tem 62 caracteres e precisa passar na conferência (copie de novo em Receber no xPortal ou do histórico de saques da Binance).");
     if (kind === "solana" && !isSolAddress(address)) return alertMsg("Endereço Solana inválido: precisa ter de 32 a 44 letras e números (sem 0, O, I e l) e corresponder a uma chave de 32 bytes. Copie de novo em Receber › Solana.");
     const btnSub = e.submitter || $("#wallet-form button[type=submit]");
     if (btnSub?.disabled) return;

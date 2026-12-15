@@ -38,3 +38,28 @@ export function base58Bytes(s) {
   return out;
 }
 export const isSolAddress = (a) => { const b = base58Bytes(a); return !!b && b.length === 32 && String(a).trim().length >= 32 && String(a).trim().length <= 44; };
+
+// Endereço MultiversX (antiga Elrond, app Maiar/xPortal): bech32 com prefixo "erd", checksum válido e 32 bytes.
+// Um endereço 0x gerado pela MetaMask com as mesmas palavras NÃO é a conta MultiversX (outra curva e outro caminho).
+const B32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+function bech32Polymod(values) {
+  const G = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  let chk = 1;
+  for (const v of values) { const b = chk >>> 25; chk = ((chk & 0x1ffffff) << 5) ^ v; for (let i = 0; i < 5; i++) if ((b >>> i) & 1) chk ^= G[i]; }
+  return chk >>> 0;
+}
+export function bech32Bytes(addr, hrp) {
+  const s = String(addr ?? "").trim();
+  if (s !== s.toLowerCase() && s !== s.toUpperCase()) return null;
+  const a = s.toLowerCase(), pos = a.lastIndexOf("1");
+  if (pos < 1 || a.slice(0, pos) !== hrp || a.length - pos - 1 < 7) return null;
+  const data = [];
+  for (const ch of a.slice(pos + 1)) { const v = B32.indexOf(ch); if (v < 0) return null; data.push(v); }
+  const hrpx = [...hrp].map((c) => c.charCodeAt(0) >> 5).concat([0], [...hrp].map((c) => c.charCodeAt(0) & 31));
+  if (bech32Polymod(hrpx.concat(data)) !== 1) return null;
+  let acc = 0, bits = 0; const out = [];
+  for (const v of data.slice(0, -6)) { acc = (acc << 5) | v; bits += 5; while (bits >= 8) { bits -= 8; out.push((acc >> bits) & 255); } }
+  if (bits >= 5 || ((acc << (8 - bits)) & 255)) return null;
+  return out;
+}
+export const isErdAddress = (a) => (bech32Bytes(a, "erd") || []).length === 32;

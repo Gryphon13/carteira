@@ -3,7 +3,7 @@ import { HDKey } from "npm:@scure/bip32@1.6.2";
 import * as btc from "npm:@scure/btc-signer@1.6.0";
 import { base58 } from "npm:@scure/base@1.1.9";
 import { blake2b } from "npm:@noble/hashes@1.5.0/blake2b";
-import { isSolAddress } from "../../../regras.js";
+import { isSolAddress, isErdAddress } from "../../../regras.js";
 
 export type Holding = {
   network: string;
@@ -579,7 +579,7 @@ const SPL_KNOWN: Record<string, { s: string; n: string }> = {
   HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3: { s: "PYTH", n: "Pyth Network" },
   EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm: { s: "WIF", n: "dogwifhat" },
 };
-export { isSolAddress };
+export { isSolAddress, isErdAddress };
 
 async function solRpc(method: string, params: any[]): Promise<any> {
   const key = Deno.env.get("ALCHEMY_API_KEY");
@@ -728,5 +728,90 @@ export async function solana(address: string): Promise<Result> {
   if (leitura.falhas) avisos.push(`${leitura.falhas} de ${leitura.listadas} transação(ões) não puderam ser lidas (tento de novo na próxima atualização)`);
   if (leitura.falhas_listagem) avisos.push(`não consegui listar ${leitura.falhas_listagem} conta(s) de token`);
   if (leitura.historico_anterior) avisos.push(`há histórico anterior às ${SOL_LIMIT} transações mais recentes (não lido; ${leitura.assinaturas_principal + leitura.assinaturas_contas_token} assinatura(s) listadas)`);
+  return { holdings, txs, leitura, ...(avisos.length ? { aviso: avisos.join("; ") } : {}) };
+}
+
+
+// ------------------------------------------------------------------ MultiversX (antiga Elrond; app Maiar/xPortal)
+// API pública oficial (sem chave): saldo de EGLD, tokens ESDT, EGLD delegado (staking) e transferências
+// (EGLD e tokens, nos dois sentidos). Delegar e sacar do staking não é venda: vira "self" (fica de fora do custo).
+const MVX = "https://api.multiversx.com";
+const MVX_LIMIT = 2000;
+// contratos de delegação (staking providers) ficam no espaço de contratos de sistema
+const isMvxDelegation = (a: string) => /^erd1qqqqqqqqqqqqqqqpqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/.test(a || "");
+const STAKE_FN = new Set(["delegate", "stake", "unDelegate", "unStake", "withdraw", "unBond", "reDelegateRewards", "unJail"]);
+const mvxAmt = (v: string, d: number) => { const n = Number(v || 0) / 10 ** d; return isFinite(n) ? n : 0; };
+const mvxSym = (t: any) => { const tk = String(t.ticker || t.token || t.identifier || "").split("-")[0].toUpperCase(); const id = String(t.token || t.identifier || ""); return t.svgUrl || t.assets ? tk : `${tk}·${(id.split("-")[1] || "").slice(0, 4)}`; };
+
+export async function multiversx(address: string): Promise<Result> {
+  const me = String(address || "").trim().toLowerCase();
+  if (!isErdAddress(me)) throw new Error("endereço MultiversX inválido (começa com erd1 e tem 62 caracteres; um endereço 0x da MetaMask não serve para esta rede)");
+  const holdings: Holding[] = [];
+  const acct = await fetchJson(`${MVX}/accounts/${me}`);
+  const egld = mvxAmt(acct?.balance, 18);
+  if (egld > 0) holdings.push({ network: "multiversx", symbol: "EGLD", name: "MultiversX", amount: egld });
+  // EGLD delegado (staking): continua sendo seu; entra como posição separada
+  let staked = 0;
+  for (const path of ["delegation", "delegation-legacy"]) {
+    try {
+      const d = await fetchJson(`${MVX}/accounts/${me}/${path}`);
+      for (const x of Array.isArray(d) ? d : [d]) {
+        staked += mvxAmt(x?.userActiveStake, 18) + mvxAmt(x?.claimableRewards, 18) + (x?.userUndelegatedList || []).reduce((a: number, u: any) => a + mvxAmt(u.amount, 18), 0);
+        staked += mvxAmt(x?.userWithdrawOnlyStake, 18) + mvxAmt(x?.userWaitingStake, 18) + mvxAmt(x?.userUnstakedStake, 18) + mvxAmt(x?.userDeferredPaymentStake, 18);
+      }
+    } catch { /* sem delegação */ }
+  }
+  if (staked > 1e-9) holdings.push({ network: "multiversx-staking", symbol: "EGLD", name: "EGLD delegado (staking)", amount: staked });
+  const toks = await fetchJson(`${MVX}/accounts/${me}/tokens?size=500`);
+  for (const t of Array.isArray(toks) ? toks : []) {
+    const amt = mvxAmt(t.balance, Number(t.decimals ?? 18));
+    if (amt > 0) holdings.push({ network: "multiversx", symbol: mvxSym(t), name: t.name || null, contract: t.identifier, amount: amt, price_usd: Number(t.price) || null });
+  }
+
+  // transferências (mais recentes primeiro), até 2.000
+  const leitura: any = { listadas: 0, usadas: 0, ignoradas: 0, historico_anterior: false };
+  const items: any[] = [];
+  const fields = "txHash,sender,receiver,value,function,type,status,timestamp,action,originalTxHash";
+  for (let from = 0; from < MVX_LIMIT; from += 100) {
+    const page = await fetchJson(`${MVX}/accounts/${me}/transfers?from=${from}&size=100&status=success&order=desc&fields=${fields}`);
+    if (!Array.isArray(page) || !page.length) break;
+    items.push(...page);
+    if (page.length < 100) break;
+    if (from + 100 >= MVX_LIMIT) leitura.historico_anterior = true;
+  }
+  leitura.listadas = items.length;
+  const txs: Tx[] = [];
+  for (const it of items) {
+    const ts = it.timestamp ? new Date(it.timestamp * 1000).toISOString() : null;
+    const hash = it.txHash, url = `https://explorer.multiversx.com/transactions/${it.originalTxHash || it.txHash}`;
+    const fn = String(it.function || it.action?.arguments?.functionName || "");
+    let used = false;
+    // EGLD
+    const v = mvxAmt(it.value, 18);
+    if (v > 0 && (it.sender === me || it.receiver === me) && it.sender !== it.receiver) {
+      const out = it.sender === me, cp = out ? it.receiver : it.sender;
+      const stake = isMvxDelegation(cp) && (STAKE_FN.has(fn) || out); // delegar / sacar do staking: não é venda nem compra
+      txs.push({ network: "multiversx", tx_hash: hash, ts, direction: stake ? "self" : out ? "out" : "in", symbol: "EGLD", amount: v, counterparty: cp, url });
+      used = true;
+    }
+    // tokens ESDT (só fungíveis; LP de farm/NFT ficam de fora e são contados)
+    const tr = it.action?.arguments?.transfers;
+    if (Array.isArray(tr) && tr.length) {
+      const to = it.action?.arguments?.receiver || it.receiver;
+      for (const t of tr) {
+        if (t.type && t.type !== "FungibleESDT") { leitura.ignoradas++; continue; }
+        const out = it.sender === me && to !== me, inn = to === me && it.sender !== me;
+        if (!out && !inn) continue;
+        const sym = mvxSym(t);
+        if (sym === "EGLD" && v > 0) continue; // EGLD já contado pelo valor da transação
+        txs.push({ network: "multiversx", tx_hash: hash, ts, direction: out ? "out" : "in", symbol: sym, amount: mvxAmt(t.value, Number(t.decimals ?? 18)), counterparty: out ? to : it.sender, url });
+        used = true;
+      }
+    }
+    if (used) leitura.usadas++;
+  }
+  const avisos: string[] = [];
+  if (leitura.historico_anterior) avisos.push(`há histórico anterior às ${MVX_LIMIT} transferências mais recentes (não lido)`);
+  if (leitura.ignoradas) avisos.push(`${leitura.ignoradas} movimentação(ões) de tokens de farm/LP ou NFT não entraram no cálculo`);
   return { holdings, txs, leitura, ...(avisos.length ? { aviso: avisos.join("; ") } : {}) };
 }

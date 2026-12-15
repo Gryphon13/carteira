@@ -113,3 +113,51 @@ Deno.test("6ª: duas contas de token com assinaturas repetidas contam uma vez", 
   assertEquals(r.leitura.listadas, 120);
   assertEquals(calls.getTransaction, 120);
 });
+
+// ---------------------------------------------------------------- MultiversX (respostas simuladas)
+import { multiversx } from "../supabase/functions/sync/providers.ts";
+import { isErdAddress } from "../regras.js";
+const ERD = "erd17tmkhsurtyayz5yl0c3epsjmf8lkuyza8ze0evjeknull2j8qx6smg3e7f"; // endereço público de exemplo
+const DELEG = "erd1qqqqqqqqqqqqqqqpqqqqqqqqqqqqqqqqqqqqqqqqqqqqq48llllszfjtl6";
+const BIN = "erd1binancehotwalletexemplo";
+Deno.test("MultiversX: endereço erd1 validado; 0x recusado", () => {
+  assert(isErdAddress(ERD));
+  assert(!isErdAddress(ERD.slice(0, -1) + "g"), "checksum errado");
+  assert(!isErdAddress("0x" + "a".repeat(40)));
+  assert(!isErdAddress("erd1abc"));
+});
+Deno.test("MultiversX: staking não vira venda; EGLD e tokens nos dois sentidos", async () => {
+  const E = (n: number) => (BigInt(Math.round(n * 1e6)) * 10n ** 12n).toString();
+  globalThis.fetch = (async (url: string) => {
+    const u = String(url);
+    const j = (x: unknown) => new Response(JSON.stringify(x));
+    if (u.endsWith(`/accounts/${ERD}`)) return j({ balance: E(0.5) });
+    if (u.includes("/delegation-legacy")) return j({});
+    if (u.includes("/delegation")) return j([{ userActiveStake: E(12), claimableRewards: E(0.03) }]);
+    if (u.includes("/tokens")) return j([{ identifier: "USDC-c76f1f", ticker: "USDC", decimals: 6, balance: "2500000", assets: {}, price: 1 }, { identifier: "FAKE-123456", ticker: "USDC", decimals: 6, balance: "1000000" }]);
+    if (u.includes("/transfers")) return j(u.includes("from=0") ? [
+      { txHash: "a", sender: BIN, receiver: ERD, value: E(7.07), timestamp: 1636138245, type: "Transaction" },               // saque da Binance chega
+      { txHash: "b", sender: ERD, receiver: DELEG, value: E(12), function: "delegate", timestamp: 1636200000, type: "Transaction" }, // delega
+      { txHash: "c", sender: DELEG, receiver: ERD, value: E(0.4), function: "claimRewards", timestamp: 1639000000, type: "SmartContractResult" }, // recompensa
+      { txHash: "d", sender: DELEG, receiver: ERD, value: E(12), function: "withdraw", timestamp: 1640000000, type: "SmartContractResult" },       // saca do staking
+      { txHash: "e", sender: ERD, receiver: BIN, value: E(13.02), timestamp: 1640617956, type: "Transaction" },             // volta para a Binance
+      { txHash: "f", sender: ERD, receiver: ERD, value: "0", function: "MultiESDTNFTTransfer", timestamp: 1640700000, type: "Transaction",
+        action: { arguments: { receiver: BIN, transfers: [{ type: "FungibleESDT", token: "USDC-c76f1f", ticker: "USDC", decimals: 6, value: "1000000", svgUrl: "x" }, { type: "MetaESDT", identifier: "FARM-1-01", ticker: "FARM", decimals: 18, value: "1" }] } } },
+    ] : []);
+    return j(null);
+  }) as typeof fetch;
+  const r = await solanaFreeMvx();
+  const by = (h: string, s = "EGLD") => r.txs.find((t) => t.tx_hash === h && t.symbol === s);
+  assertEquals(by("a")?.direction, "in");
+  assertEquals(by("b")?.direction, "self");
+  assertEquals(by("c")?.direction, "in");
+  assertEquals(by("d")?.direction, "self");
+  assertEquals(by("e")?.direction, "out");
+  assertEquals(by("f", "USDC")?.direction, "out");
+  assertEquals(by("f", "USDC")?.amount, 1);
+  assertEquals(r.leitura.ignoradas, 1);
+  assertEquals(r.holdings.find((h) => h.network === "multiversx-staking")?.amount, 12.03);
+  assertEquals(r.holdings.filter((h) => h.symbol === "USDC").length, 1, "o USDC sem verificação leva o identificador");
+  assert(r.holdings.some((h) => h.symbol === "USDC·1234"));
+});
+async function solanaFreeMvx() { return await multiversx(ERD); }
