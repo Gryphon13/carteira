@@ -2244,8 +2244,10 @@ async function renderIRPend(Y, gains, stableGains) {
     const dated = (sm.baixas_lista || []).filter((x) => yOf(x.ts) === Y);
     if (dated.length) {
       const by = new Map();
-      for (const x of dated) { const o = by.get(x.ativo) || by.set(x.ativo, { q: 0, v: 0 }).get(x.ativo); o.q += x.qtd; o.v += x.valor_usd || 0; }
-      items.push(["info", `Em ${Y}, saíram das suas carteiras para destinos desconhecidos (troca em DEX, ponte, carteira não cadastrada…) e foram baixados do custo na data: ${[...by].map(([a, o]) => `${qtyFmt(o.q)} ${esc(a)} (≈ ${money(o.v, "USD")})`).join(", ")}. Se foram trocas ou vendas, contam como alienação para a Receita — confira a origem; se foram para outra carteira sua, cadastre-a e recalcule.`]);
+      for (const x of dated) { const o = by.get(x.ativo) || by.set(x.ativo, { q: 0, v: 0, sem: 0, n: 0 }).get(x.ativo); o.q += x.qtd; o.n++; if (x.valor_usd == null) o.sem++; else o.v += x.valor_usd; }
+      // sem cotação na data não é US$ 0: diz quantas saídas ficaram sem valor
+      const val = (o) => o.sem === o.n ? "sem cotação" : o.sem ? `≈ ${money(o.v, "USD")}, ${o.sem} de ${o.n} saída(s) sem cotação` : `≈ ${money(o.v, "USD")}`;
+      items.push(["info", `Em ${Y}, saíram das suas carteiras para destinos desconhecidos (troca em DEX, ponte, carteira não cadastrada…) e foram baixados do custo na data: ${[...by].map(([a, o]) => `${qtyFmt(o.q)} ${esc(a)} (${val(o)})`).join(", ")}. Se foram trocas ou vendas, contam como alienação para a Receita — confira a origem; se foram para outra carteira sua, cadastre-a e recalcule.`]);
     }
     const sr = sm.sem_registro;
     if (sr?.length) items.push(["info", `Sem data identificada (saíram e não voltaram, mas não achei a saída na blockchain): ${sr.map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)}`).join(", ")}. Foram baixados do custo no último recálculo.`]);

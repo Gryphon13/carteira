@@ -522,8 +522,9 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string; n
   if (datedOut.length) {
     const agg = new Map<string, any>();
     for (const d of datedOut) {
-      const a = agg.get(d.ativo) || agg.set(d.ativo, { ativo: d.ativo, n: 0, qtd: 0, valor_usd: 0, primeira: d.ts, ultima: d.ts }).get(d.ativo);
-      a.n++; a.qtd += d.qtd; a.valor_usd += d.valor_usd || 0; a.ultima = d.ts;
+      const a = agg.get(d.ativo) || agg.set(d.ativo, { ativo: d.ativo, n: 0, qtd: 0, valor_usd: 0, sem_cotacao: 0, primeira: d.ts, ultima: d.ts }).get(d.ativo);
+      a.n++; a.qtd += d.qtd; a.ultima = d.ts;
+      if (d.valor_usd == null) a.sem_cotacao++; else a.valor_usd += d.valor_usd; // sem cotação não é US$ 0
     }
     rep.baixas_datadas = [...agg.values()].map((a) => ({ ...a, qtd: +a.qtd.toFixed(6), valor_usd: +a.valor_usd.toFixed(2) })).sort((a, b) => b.valor_usd - a.valor_usd);
     rep.baixas_lista = datedOut.slice(-150);
