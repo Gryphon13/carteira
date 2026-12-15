@@ -1,7 +1,7 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.58.0/+esm";
-import { xirr, twr, pnlFor, DAY_MS } from "./calc.js?v=3";
+import { xirr, twr, pnlFor, DAY_MS, cdiGaps, bizDaysBetween, closeAtStrict, compareDeclared } from "./calc.js?v=4";
 import { isStab } from "./regras.js?v=1";
-import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=2";
+import { BK_TABLES, buildBackup, encryptBackup, openBackup } from "./backup.js?v=3";
 
 // Endereço e chave pública do projeto (a chave pública é feita para ficar no navegador;
 // quem protege os dados são as regras de acesso do banco).
@@ -129,7 +129,7 @@ function estimOf(sym) {
   const sr = (sm.sem_registro || []).find((x) => x.ativo === sym);
   if (sr) why.push(`${qtyFmt(sr.qtd)} sumiram sem data identificada`);
   const fx = (sm.faixa?.ativos || []).find((x) => x.ativo === sym);
-  if (fx) why.push(`sem o limite pelo saldo atual, o preço médio seria US$ ${fx.pm_usd_sem_limite ?? "—"} (com: US$ ${fx.pm_usd})`);
+  if (fx) why.push(`sensibilidade a uma regra: sem a proteção do saldo atual das carteiras, o preço médio seria US$ ${fx.pm_usd_sem_limite ?? "—"} (hoje US$ ${fx.pm_usd}) e só ${qtyFmt(fx.qtd_sem_limite)} de ${qtyFmt(fx.qtd)} teriam custo (${fx.qtd ? Math.round((100 * fx.qtd_sem_limite) / fx.qtd) : 0}%) — isso mede o efeito da regra, não o intervalo onde está o custo verdadeiro`);
   return why.length ? `Preço médio estimado: ${why.join("; ")}.` : "";
 }
 function ago(ts) {
@@ -375,7 +375,7 @@ async function loadAll() {
     sb.from("sell_targets").select("*").order("price_usd"),
     allRows(() => sb.from("perf_flows").select("ts,brl,usd,kind,symbol").order("ts").order("id")),
     sb.from("sync_runs").select("summary,started_at").eq("fn", "historico").eq("ok", true).order("started_at", { ascending: false }).limit(1),
-    sb.from("ir_declared").select("*"),
+    sb.from("ir_declaracoes").select("*").order("versao", { ascending: false }),
   ]);
   for (const r of [w, h, m, st, tx, sn]) if (r.error) throw r.error;
   S.wallets = w.data;
@@ -391,7 +391,8 @@ async function loadAll() {
   S.targets = tg.data || [];
   S.flows = pfl?.data || [];
   S.histSum = hs?.data?.[0]?.summary || {};
-  S.declared = Object.fromEntries((decl?.data || []).map((d) => [d.year, d]));
+  S.declared = {};
+  for (const d of decl?.data || []) (S.declared[d.year] ||= []).push(d); // versões, da mais nova para a mais antiga
   S.flags = Object.fromEntries((fl.data || []).map((x) => [`${x.network}:${x.contract.toLowerCase()}`, x.status]));
   const last = S.holdings.reduce((m, x) => (x.updated_at > m ? x.updated_at : m), "");
   $("#last-sync").textContent = last ? `Saldos atualizados ${ago(last)}` : "Ainda não sincronizado";
@@ -595,8 +596,19 @@ async function runSim() {
     let idx = 1; const cdiIdx = cdiPts.map((p) => [p.t * 1000, (idx *= 1 + p.r / 100)]);
     cover["CDI (Banco Central)"] = cdiIdx.length ? [cdiIdx[0][0], cdiIdx[cdiIdx.length - 1][0]] : null;
     // CDI: fora do período coberto pela série (ou com buraco maior que 5 dias) = ausente
-    const cdiAt = (ms) => { if (!cdiIdx.length || ms < cdiIdx[0][0] - STALE) return null; let r = 1, rt = cdiIdx[0][0]; for (const [t, v] of cdiIdx) { if (t <= ms + DAY / 2) { r = v; rt = t; } else break; } return ms - rt <= STALE ? r : null; };
-    const btcBrl = (ms) => { const d = Math.floor(ms / DAY) * DAY, u = closeAt(kb, d), f = closeAt(kf, d); return u && f ? u * f : null; };
+    // CDI: dia útil faltando na série (pelo calendário da B3) = lacuna; aporte antes do 1º ponto só vale se não houver dia útil no meio
+    const gaps = cdiGaps(cdiPts);
+    if (cover["CDI (Banco Central)"]) cover["CDI (Banco Central)"].push(gaps.length);
+    const cdiAt = (ms) => {
+      if (!cdiIdx.length) return null;
+      if (ms < cdiIdx[0][0]) return bizDaysBetween(ms - DAY, cdiIdx[0][0]) === 0 ? 1 : null;
+      if (gaps.some((g) => g <= ms + DAY / 2 && g >= cdiIdx[0][0])) return null; // há dia útil sem CDI até aqui
+      let r = 1, rt = cdiIdx[0][0];
+      for (const [t, v] of cdiIdx) { if (t <= ms + DAY / 2) { r = v; rt = t; } else break; }
+      return bizDaysBetween(rt, ms + DAY / 2) <= 1 ? r : null; // no máximo 1 dia útil sem dado (o de hoje)
+    };
+    // Bitcoin e dólar conferidos separadamente: nenhum dos dois pode passar de 5 dias além do último dado real
+    const btcBrl = (ms) => { const d = Math.floor(ms / DAY) * DAY, u = closeAtStrict(kb, d, 5), f = closeAtStrict(kf, d, 5); return u && f ? u * f : null; };
     if (kb?.d0) cover["Bitcoin (Binance)"] = [kb.d0, kb.d0 + (kb.c.length - 1) * DAY];
     const now = Date.now();
     const bm = [
@@ -639,7 +651,7 @@ async function runSim() {
           : `<tr><td>${r.name}<div class="nets-small err">não comparável: ${why}</div></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>`;
       }).join("")}
     </table></div>
-    <p class="muted small">Período coberto por cada série: ${Object.entries(cover).map(([n, c]) => `${esc(n)} ${c ? `${new Date(c[0]).toLocaleDateString("pt-BR")} a ${new Date(c[1]).toLocaleDateString("pt-BR")}` : "sem dados"}`).join(" · ")}. Cotação com mais de 5 dias de atraso conta como ausente.</p>
+    <p class="muted small">Período coberto por cada série: ${Object.entries(cover).map(([n, c]) => `${esc(n)} ${c ? `${new Date(c[0]).toLocaleDateString("pt-BR")} a ${new Date(c[1]).toLocaleDateString("pt-BR")}${c[2] ? ` (<span class="err">${c[2]} dia(s) útil(eis) sem dado</span>)` : ""}` : "sem dados"}`).join(" · ")}. Cotação com mais de 5 dias de atraso conta como ausente; o CDI é conferido dia útil a dia útil (calendário da B3).</p>
     <p class="muted small">Mesmas datas e valores em reais dos aportes e retiradas da seção Desempenho (${flows.length} movimentos desde ${new Date(flows[0].t).toLocaleDateString("pt-BR")}). Sem impostos, taxas e come-cotas — o CDI real, líquido de IR, rende menos. Não é recomendação: o passado não garante o futuro.</p>`;
   } catch (e) {
     $("#sim-box").innerHTML = `<p class="err">Não consegui simular: ${esc(e.message || e)}</p>`;
@@ -2227,34 +2239,71 @@ async function renderIRPend(Y, gains, stableGains) {
     }
     const sr = sm.sem_registro;
     if (sr?.length) items.push(["info", `Sem data identificada (saíram e não voltaram, mas não achei a saída na blockchain): ${sr.map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)}`).join(", ")}. Foram baixados do custo no último recálculo.`]);
-    if (sm.ambiguas?.length) items.push(["info", `${sm.ambiguas.length} transferência(s) entre contas suas tinham mais de um par possível (escolhi o mais próximo em horário e valor): ${sm.ambiguas.slice(0, 6).map((x) => `${qtyFmt(x.qtd)} ${esc(x.ativo)} em ${new Date(x.ts).toLocaleDateString("pt-BR")}`).join(", ")}${sm.ambiguas.length > 6 ? "…" : ""}.`]);
+    if (sm.ambiguas?.length) {
+      const dt = (t) => new Date(t).toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
+      const pt = (x) => x ? `${qtyFmt(x.qtd)} ${x.dir === "out" ? "saindo de" : "chegando em"} ${esc(NET[x.lado] || x.lado)} (${dt(x.ts)})` : "—";
+      items.push(["info", `${sm.ambiguas.length} transferência(s) entre contas suas tinham mais de um par possível. Escolhi o par de melhor nota (horário e valor mais próximos) — é uma ligação <b>provável</b>, não comprovada.
+        <details><summary>Ver todas, com as alternativas</summary><ol class="amb">${sm.ambiguas.map((x) => `<li><b>${qtyFmt(x.qtd)} ${esc(x.ativo)}</b> em ${dt(x.ts)}${x.outros === "conflito" ? ' <span class="badge warn">conflito</span>' : ""}
+          ${x.escolhido ? `<div>escolhido: ${pt(x.escolhido.de)} → ${pt(x.escolhido.para)} <span class="muted">(nota ${x.escolhido.nota})</span></div>` : ""}
+          ${(x.alternativas || []).map((a) => `<div class="muted">alternativa: ${pt(a.de)} → ${pt(a.para)} (nota ${a.nota})</div>`).join("")}
+          ${x.sem_par ? `<div class="muted">ficou sem par: ${qtyFmt(x.sem_par.qtd)} em ${dt(x.sem_par.ts)}</div>` : ""}</li>`).join("")}</ol></details>`]);
+    }
+    const tr = sm.transferencias;
+    if (tr?.comprovadas != null) items.push(["info", `Transferências entre contas suas: ${tr.comprovadas} comprovada(s) pelo mesmo identificador de transação nas duas pontas e ${tr.provaveis} provável(eis) (casadas por horário e valor).`]);
   } catch { /* sem registro ainda */ }
   if (stableGains.length) items.push(["ok", `${stableGains.length} troca(s) envolvendo dólar digital (USDT, USDC, USDC.e…) ficaram fora do lucro: valem praticamente US$ 1 e só mudam de nome.`]);
-  // ano já declarado: avisa se um recálculo mudou os números (não troca em silêncio)
+  // sensibilidade do lucro do ano à regra do saldo atual (efeito de uma regra, não intervalo do valor verdadeiro)
+  const fa = (S.histSum?.faixa?.anos || []).find((x) => x.ano === Y);
+  if (fa && fa.dif != null && Math.abs(fa.dif) >= 0.01) items.push(["info", `Sensibilidade a uma regra: sem a proteção do saldo atual das carteiras, o lucro de ${Y} seria ${brlFmt(fa.lucro_sem_limite)} em vez de ${brlFmt(fa.lucro)} (${fa.dif > 0 ? "+" : ""}${brlFmt(fa.dif)}). Mede o efeito dessa regra; não é um intervalo para o valor verdadeiro.`]);
+  // ano já declarado: compara a versão registrada mais recente com os números de agora (não troca em silêncio)
   const lucroY = gains.reduce((a, x) => a + Number(x.proceeds_brl) - Number(x.cost_brl), 0);
-  const bensY = S.irBensTot ?? null;
-  const dec = S.declared?.[Y];
+  const nowSnap = { lucro: lucroY, bens: S.irBensTot ?? null, bens_incompleto: !!S.irBensIncompleto, alienacoes: gains.length, composicao: S.irBensList || null, regras: S.histSum?.regras || null };
+  const versions = S.declared?.[Y] || [];
+  const dec = versions[0];
+  const f = (v) => (v == null ? "—" : brlFmt(v));
   if (dec) {
-    const dl = lucroY - Number(dec.lucro_brl || 0), db = bensY != null && dec.bens_custo_brl != null ? bensY - Number(dec.bens_custo_brl) : 0;
-    if (Math.abs(dl) >= 1 || Math.abs(db) >= 1)
-      items.unshift(["warn", `Os números de ${Y} mudaram desde que você marcou o ano como declarado em ${new Date(dec.declared_at).toLocaleDateString("pt-BR")}: lucro ${brlFmt(Number(dec.lucro_brl))} → ${brlFmt(lucroY)}${Math.abs(db) >= 1 ? `; custo em 31/12 ${brlFmt(Number(dec.bens_custo_brl))} → ${brlFmt(bensY)}` : ""}. Veja o motivo antes de retificar.`]);
-    else items.push(["ok", `${Y} marcado como declarado em ${new Date(dec.declared_at).toLocaleDateString("pt-BR")}: os números continuam iguais.`]);
+    const c = compareDeclared(dec.calculado, nowSnap);
+    const when = `versão ${dec.versao}, registrada em ${new Date(dec.registrado_em).toLocaleDateString("pt-BR")}`;
+    const inf = dec.informado && (dec.informado.lucro != null || dec.informado.bens != null)
+      ? ` Você informou ter declarado: ${dec.informado.lucro != null ? `lucro ${f(dec.informado.lucro)}` : ""}${dec.informado.lucro != null && dec.informado.bens != null ? "; " : ""}${dec.informado.bens != null ? `custo em 31/12 ${f(dec.informado.bens)}` : ""}.` : "";
+    const det = [...c.campos.map((x) => x.contagem ? `${x.campo} ${x.antes} → ${x.agora}` : `${x.campo} ${f(x.antes)} → ${f(x.agora)} (${x.dif > 0 ? "+" : ""}${brlFmt(x.dif)})`),
+      ...c.ativos.slice(0, 8).map((x) => `${esc(x.ativo)}: ${qtyFmt(x.qtd_antes)} → ${qtyFmt(x.qtd_agora)}, custo ${f(x.custo_antes)} → ${f(x.custo_agora)}`)].join("; ");
+    const reg = c.regras ? ` As regras de cálculo mudaram (${esc(c.regras.antes)} → ${esc(c.regras.agora)}).` : "";
+    if (c.status === "pendente") items.unshift(["warn", `${Y} declarado (${when}): <b>comparação pendente</b> — falta ${c.pend.join(", ")} para conferir.${inf}`]);
+    else if (c.status === "diferente") items.unshift(["warn", `Os números de ${Y} <b>mudaram</b> desde a ${when}: ${det}.${reg}${inf} Veja o motivo antes de retificar.`]);
+    else if (c.status === "pequena") items.push(["info", `${Y} declarado (${when}): só diferenças abaixo de R$ 1 — ${det}.${reg}${inf}`]);
+    else items.push(["ok", `${Y} declarado (${when}): números idênticos ao centavo.${reg}${inf}`]);
   }
-  const decBtn = Y < new Date().getFullYear()
-    ? bensY == null ? `<p class="muted small">O botão para marcar ${Y} como declarado aparece quando o custo em 31/12 terminar de ser calculado (abra o Painel uma vez e volte).</p>` : `<div class="row-flex"><button class="btn small ${dec ? "ghost" : ""}" type="button" id="ir-declare">${dec ? `Atualizar o registro de ${Y} como declarado` : `Marcar ${Y} como declarado`}</button><span class="muted small">Guarda lucro (${brlFmt(lucroY)}) e custo em 31/12 (${brlFmt(bensY)}) para avisar se algum recálculo mudar esse ano.</span></div>`
-    : "";
+  const canReg = Y < new Date().getFullYear() && S.irBensList && S.irBensTot != null;
+  const decBtn = Y >= new Date().getFullYear() ? ""
+    : !canReg ? `<p class="muted small">O registro de ${Y} como declarado aparece quando o custo em 31/12 terminar de ser calculado (abra o Painel uma vez e volte).</p>`
+    : `<details class="ir-decl"><summary>${dec ? `Registrar nova versão da declaração de ${Y} (atual: versão ${dec.versao})` : `Registrar ${Y} como declarado`}</summary>
+        <p class="muted small">Guarda o que o app calculou agora — lucro ${f(lucroY)}, custo em 31/12 ${f(S.irBensTot)}${S.irBensIncompleto ? " (há ativo sem custo)" : ""}, ${gains.length} alienação(ões) e a composição por ativo — e, separado, o que você informar abaixo. Versões anteriores ficam guardadas.</p>
+        <div class="row-flex">
+          <input id="ir-inf-lucro" inputmode="decimal" placeholder="Lucro que você declarou (opcional)" />
+          <input id="ir-inf-bens" inputmode="decimal" placeholder="Custo em 31/12 que você declarou (opcional)" />
+          <button class="btn small" type="button" id="ir-declare">Registrar versão ${(dec?.versao || 0) + 1}</button>
+        </div>
+        ${versions.length > 1 ? `<p class="muted small">Versões guardadas: ${versions.map((v) => `v${v.versao} (${new Date(v.registrado_em).toLocaleDateString("pt-BR")})`).join(", ")}.</p>` : ""}
+      </details>`;
   $("#ir-pend-sum").textContent = items.filter((i) => i[0] === "warn").length ? `${items.filter((i) => i[0] === "warn").length} para resolver` : "nada bloqueando";
   $("#ir-pend").innerHTML = (items.length
     ? `<ul class="ir-pend">${items.map(([k, t]) => `<li class="${k}">${t}</li>`).join("")}</ul>`
     : '<p class="up">Nenhuma pendência encontrada para este ano.</p>') + decBtn;
   const btn = $("#ir-declare");
   if (btn) btn.onclick = async () => {
-    if (!(await confirmBox(`Registrar ${Y} como declarado com lucro de ${brlFmt(lucroY)} e custo em 31/12 de ${brlFmt(bensY)}?`))) return;
-    const row = { user_id: S.user.id, year: Y, lucro_brl: Math.round(lucroY * 100) / 100, bens_custo_brl: bensY != null ? Math.round(bensY * 100) / 100 : null, alienacoes: gains.length, regras: S.histSum?.regras || null, declared_at: new Date().toISOString() };
-    const { error } = await sb.from("ir_declared").upsert(row);
+    const num = (v) => { const t = String(v || "").trim().replace(/\./g, "").replace(",", "."); return t ? Number(t) : null; };
+    const inf = { lucro: num($("#ir-inf-lucro").value), bens: num($("#ir-inf-bens").value) };
+    if ([inf.lucro, inf.bens].some((v) => v != null && !isFinite(v))) return toast("Valor informado inválido.", "err");
+    const versao = (dec?.versao || 0) + 1;
+    if (!(await confirmBox(`Registrar a versão ${versao} da declaração de ${Y}? Calculado agora: lucro ${f(lucroY)}, custo em 31/12 ${f(S.irBensTot)}.`))) return;
+    const row = { user_id: S.user.id, year: Y, versao, regras: nowSnap.regras,
+      calculado: { lucro: Math.round(lucroY * 100) / 100, bens: Math.round(S.irBensTot * 100) / 100, bens_incompleto: nowSnap.bens_incompleto, alienacoes: gains.length, composicao: nowSnap.composicao, regras: nowSnap.regras },
+      informado: inf.lucro != null || inf.bens != null ? inf : null };
+    const { data, error } = await sb.from("ir_declaracoes").insert(row).select().single();
     if (error) return toast(`✗ ${esc(error.message)}`, "err");
-    S.declared = { ...(S.declared || {}), [Y]: row };
-    toast(`✓ ${Y} registrado como declarado.`);
+    (S.declared[Y] ||= []).unshift(data);
+    toast(`✓ ${Y}: versão ${versao} registrada.`);
     renderIRPend(Y, gains, stableGains);
   };
 }
@@ -2329,6 +2378,7 @@ async function renderIR() {
   };
   S.irNoCost = [];
   S.irBensTot = null; // não reaproveita o custo de outro ano
+  S.irBensList = null; S.irBensIncompleto = false;
   if (!S.yearEnd) {
     $("#ir-bens").innerHTML = "";
     $("#ir-bens-note").innerHTML = "Calculando as quantidades de cada fim de ano… (abra o Painel uma vez e volte aqui se demorar)";
@@ -2364,6 +2414,8 @@ async function renderIR() {
       + gone.map((it) => row(it, it, true)).join("");
     const tot = list.reduce((a, it) => a + (it.cost || 0), 0);
     S.irBensTot = tot;
+    S.irBensIncompleto = list.some((it) => it.cost == null); // custo desconhecido não é zero
+    S.irBensList = list.map((it) => ({ ativo: it.sym, local: it.id || null, qtd: +Number(it.qty).toFixed(8), custo: it.cost != null ? Math.round(it.cost * 100) / 100 : null }));
     $("#ir-bens-sum").textContent = `custo total em 31/12/${Y}: ${brlFmt(tot)}`;
     const noCost = list.filter((it) => it.cost == null).map((it) => it.sym);
     S.irNoCost = list.filter((it) => it.cost == null && (bySym.get(it.sym) || 0) >= 0).map((it) => it.sym);
@@ -2728,23 +2780,24 @@ async function checkBackup() {
   try {
     const { backup, conferencia, cifrado, integro, completo, faltando } = await openBackup(await f.text(), $("#bk-pass2").value);
     $("#bk-pass2").value = "";
-    const now = {};
+    const now = {}, semConta = [];
     for (const t of new Set([...Object.keys(backup.tabelas), ...faltando])) {
       if (!BK_TABLES[t]) continue;
-      const { count } = await sb.from(t).select("*", { count: "exact", head: true });
-      now[t] = count;
+      const { count, error } = await sb.from(t).select("*", { count: "exact", head: true });
+      if (error || count == null) semConta.push(t); else now[t] = count;
     }
-    const igual = conferencia.every((c) => now[c.tabela] == null || now[c.tabela] === c.linhas) && !faltando.length;
+    // só afirma "mesmas quantidades" se TODAS as contagens vieram; quantidade igual não prova conteúdo igual
+    const igual = !semConta.length && !faltando.length && conferencia.every((c) => now[c.tabela] === c.linhas);
     const line = (ok, yes, no) => `<li class="${ok ? "up" : "err"}">${ok ? "✓" : "✗"} ${ok ? yes : no}</li>`;
     out.innerHTML = `<ul class="bk-verdict">
         ${line(integro, "Íntegro: cada tabela bate com a impressão digital registrada.", `Não íntegro: ${conferencia.filter((c) => c.ok !== true).map((c) => esc(c.tabela)).join(", ")} não bate(m) com o manifesto.`)}
         ${line(completo, "Completo: todas as tabelas da versão estão no arquivo.", `Incompleto: falta(m) ${faltando.map(esc).join(", ")}.`)}
-        <li class="muted">${igual ? "= Mesmas quantidades do banco agora." : "≠ Quantidades diferentes do banco agora (normal se o backup é de outro dia)."}</li>
+        <li class="muted">${semConta.length ? `? Não foi possível conferir com o banco: ${semConta.map(esc).join(", ")}.` : igual ? "= Mesmas quantidades de linhas do banco agora (isso não prova que o conteúdo é igual)." : "≠ Quantidades diferentes do banco agora (normal se o backup é de outro dia)."}</li>
         <li class="muted small">${cifrado ? "Protegido por senha: qualquer alteração no arquivo impede abrir." : "Sem senha: a conferência pega corrupção acidental, mas alguém poderia alterar dados e manifesto juntos."}</li>
       </ul>
       <p class="muted small">Gerado em ${new Date(backup.gerado_em).toLocaleString("pt-BR")}.</p>
       <div class="table-wrap"><table class="assets"><tr><th>Tabela</th><th>No arquivo</th><th>No banco agora</th><th>Impressão digital</th></tr>
-      ${[...conferencia, ...faltando.map((t) => ({ tabela: t, linhas: null, ok: "falta" }))].map((c) => `<tr><td>${esc(c.tabela)}</td><td>${c.linhas != null ? c.linhas.toLocaleString("pt-BR") : '<span class="down">ausente</span>'}</td><td>${now[c.tabela] != null ? now[c.tabela].toLocaleString("pt-BR") : "—"}</td><td>${c.ok === true ? '<span class="up">ok</span>' : c.ok === false ? '<span class="down">diferente</span>' : c.ok === "falta" ? '<span class="down">falta</span>' : '<span class="muted">sem manifesto</span>'}</td></tr>`).join("")}
+      ${[...conferencia, ...faltando.map((t) => ({ tabela: t, linhas: null, ok: "falta" }))].map((c) => `<tr><td>${esc(c.tabela)}</td><td>${c.linhas != null ? c.linhas.toLocaleString("pt-BR") : '<span class="down">ausente</span>'}</td><td>${now[c.tabela] != null ? now[c.tabela].toLocaleString("pt-BR") : semConta.includes(c.tabela) ? '<span class="err">não conferido</span>' : "—"}</td><td>${c.ok === true ? '<span class="up">ok</span>' : c.ok === false ? '<span class="down">diferente</span>' : c.ok === "falta" ? '<span class="down">falta</span>' : '<span class="muted">sem manifesto</span>'}</td></tr>`).join("")}
       </table></div>`;
   } catch (e) {
     out.innerHTML = `<p class="err small">✗ ${esc(e.message || e)}</p>`;

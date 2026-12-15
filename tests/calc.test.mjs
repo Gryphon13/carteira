@@ -1,7 +1,7 @@
 // Testes com dados fictícios. Rodar: node --experimental-strip-types --test tests/calc.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pnlFor, xirr, twr } from "../calc.js";
+import { pnlFor, xirr, twr, compareDeclared, closeAtStrict, cdiGaps, bizDaysBetween } from "../calc.js";
 import { buildTransfers, norm, isStab } from "../supabase/functions/historico/transfers.ts";
 
 const D = 86400e3, H = 3600e3;
@@ -229,4 +229,68 @@ test("3ª/v2.2: entrada mais de 180 dias depois não desfaz a saída", () => {
   ];
   assert.equal(unmatchedWalletOuts(w, new Set(), { v22: true })[0].amount, 100);
   assert.equal(unmatchedWalletOuts(w, new Set()).length, 0); // regra antiga (v2.1)
+});
+
+// ---------------- casos da 4ª auditoria
+test("4ª: ano declarado — pendente, idêntico, diferença pequena e diferença", () => {
+  const saved = { lucro: 100, bens: 500, alienacoes: 3, composicao: [{ ativo: "BTC", qtd: 0.1, custo: 500 }] };
+  const comp = [{ ativo: "BTC", qtd: 0.1, custo: 500 }];
+  assert.equal(compareDeclared(saved, { lucro: 100, bens: null, alienacoes: 3, composicao: comp }).status, "pendente");
+  assert.equal(compareDeclared(saved, { lucro: 100, bens: 500, alienacoes: 3, composicao: comp }).status, "identico");
+  const p = compareDeclared(saved, { lucro: 100, bens: 500.99, alienacoes: 3, composicao: comp });
+  assert.equal(p.status, "pequena"); near(p.campos[0].dif, 0.99);
+  assert.equal(compareDeclared(saved, { lucro: 100, bens: 501, alienacoes: 3, composicao: comp }).status, "diferente");
+  assert.equal(compareDeclared(saved, { lucro: 100, bens: 500, alienacoes: 4, composicao: comp }).status, "diferente");
+  assert.equal(compareDeclared(saved, { lucro: 100, bens: 500, bens_incompleto: true, alienacoes: 3, composicao: comp }).status, "pendente");
+});
+
+test("4ª: cotação do Bitcoin não se estende além de 5 dias do último dado", () => {
+  const d0 = Date.UTC(2026, 0, 1);
+  const k = { d0, c: [100] };
+  assert.equal(closeAtStrict(k, d0 + 3 * D), 100);
+  assert.equal(closeAtStrict(k, d0 + 19 * D), null);
+  assert.equal(closeAtStrict(k, d0 - D), null);
+});
+
+test("4ª: CDI com dias úteis faltando é detectado pelo calendário da B3", () => {
+  const t = (y, m, d) => Date.UTC(y, m, d) / 1000;
+  assert.equal(cdiGaps([{ t: t(2026, 11, 11), r: 0.05 }, { t: t(2026, 11, 14), r: 0.05 }]).length, 0); // sex → seg
+  assert.equal(cdiGaps([{ t: t(2026, 11, 1), r: 0.05 }, { t: t(2026, 11, 11), r: 0.05 }]).length, 7); // 10 dias corridos, 7 úteis sem dado
+  assert.equal(cdiGaps([{ t: t(2026, 1, 13), r: 0.05 }, { t: t(2026, 1, 18), r: 0.05 }]).length, 0); // Carnaval
+  assert.equal(bizDaysBetween(Date.UTC(2026, 11, 7), Date.UTC(2026, 11, 11)), 3); // aporte 4 dias antes da série: há dias úteis no meio
+});
+
+test("4ª: prazo de devolução — dia 180 conta, dia 181 não; simulação com 90/365", () => {
+  const w = (days) => [
+    { ts: "2024-01-01T00:00:00Z", direction: "out", symbol: "DOT", amount: "100" },
+    { ts: new Date(Date.UTC(2024, 0, 1) + days * D).toISOString(), direction: "in", symbol: "DOT", amount: "100" },
+  ];
+  assert.equal(unmatchedWalletOuts(w(180), new Set(), { v22: true }).length, 0);
+  assert.equal(unmatchedWalletOuts(w(181), new Set(), { v22: true }).length, 1);
+  assert.equal(unmatchedWalletOuts(w(181), new Set(), { v22: true, backDays: 365 }).length, 0);
+  assert.equal(unmatchedWalletOuts(w(91), new Set(), { v22: true, backDays: 90 }).length, 1);
+});
+
+test("4ª: ambíguo traz as alternativas; confiança comprovada só com o mesmo identificador", () => {
+  const o = { ts: "2021-05-03T10:00:00Z", direction: "out", symbol: "LTC", amount: "1.4316", tx_hash: "csv-out-2" };
+  const w1 = { ts: "2021-05-03T10:10:00Z", direction: "in", symbol: "LTC", amount: "1.4302", wallet_id: "a", network: "x" };
+  const w2 = { ts: "2021-05-03T10:20:00Z", direction: "in", symbol: "LTC", amount: "1.4301", wallet_id: "b", network: "y" };
+  const x = buildTransfers([o], [], [], [w1, w2], { v22: true });
+  assert.equal(x.ambiguous[0].alternativas.length, 1);
+  assert.equal(x.stats.provaveis, 1);
+  const hash = "ab".repeat(32);
+  const api = { ts: "2026-11-07T23:06:33Z", direction: "out", symbol: "BTC", amount: "0.01", tx_hash: hash + "-0" };
+  const win = { ts: "2026-11-07T23:20:00Z", direction: "in", symbol: "BTC", amount: "0.00998", tx_hash: hash, wallet_id: "t", network: "bitcoin" };
+  assert.equal(buildTransfers([], [api], [], [win], { v22: true }).stats.comprovadas, 1);
+});
+
+test("4ª: backup v3 exige a tabela de declarações; arquivo v2 continua completo sem ela", async () => {
+  const { BK_EXPECTED } = await import("../backup.js");
+  const mk = (names) => Object.fromEntries(names.map((t) => [t, [{ id: 1 }]]));
+  const v3 = await buildBackup(mk(BK_EXPECTED[3]));
+  assert.equal((await openBackup(JSON.stringify(v3))).completo, true);
+  delete v3.tabelas.ir_declaracoes;
+  assert.equal((await openBackup(JSON.stringify(v3))).completo, false);
+  const v2 = await buildBackup(mk(BK_EXPECTED[2])); v2.versao = 2;
+  assert.equal((await openBackup(JSON.stringify(v2))).completo, true);
 });

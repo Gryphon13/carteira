@@ -7,8 +7,13 @@ export const BK_TABLES = {
   cost_basis: ["user_id", "symbol"], cost_basis_year: ["user_id", "year", "symbol"], realized_gains: ["id"],
   futures_income: ["user_id", "id"], snapshots: ["id"], manual_assets: ["id"], manual_ops: ["id"],
   asset_settings: ["user_id", "symbol"], token_flags: ["user_id", "network", "contract"], user_prefs: ["user_id"],
-  sell_targets: ["id"], perf_flows: ["id"], sync_runs: ["id"],
+  sell_targets: ["id"], perf_flows: ["id"], sync_runs: ["id"], ir_declaracoes: ["id"],
 };
+// tabelas que cada versão do formato deve ter (arquivos antigos continuam abrindo)
+export const BK_VERSION = 3;
+const V2 = ["wallets", "holdings", "transactions", "binance_trades", "cost_basis", "cost_basis_year", "realized_gains", "futures_income",
+  "snapshots", "manual_assets", "manual_ops", "asset_settings", "token_flags", "user_prefs", "sell_targets", "perf_flows", "sync_runs"];
+export const BK_EXPECTED = { 2: V2, 3: [...V2, "ir_declaracoes"] };
 export const BK_ITER = 310000;
 
 const enc = new TextEncoder();
@@ -24,7 +29,7 @@ export async function tableHash(rows) {
 export async function buildBackup(tables, when = new Date()) {
   const manifesto = {};
   for (const [t, rows] of Object.entries(tables)) manifesto[t] = { linhas: rows.length, sha256: await tableHash(rows) };
-  return { app: "carteira", versao: 2, gerado_em: when.toISOString(), manifesto, tabelas: tables };
+  return { app: "carteira", versao: BK_VERSION, gerado_em: when.toISOString(), manifesto, tabelas: tables };
 }
 async function keyFrom(pass, salt, usage) {
   const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
@@ -59,8 +64,8 @@ export async function openBackup(text, pass) {
     conferencia.push({ tabela: t, linhas: rows.length, ok: m ? m.linhas === rows.length && m.sha256 === h : null });
   }
   // completude: versão 2 deve ter exatamente as tabelas de BK_TABLES
-  const esperadas = obj.versao >= 2 ? Object.keys(BK_TABLES) : Object.keys(obj.tabelas);
+  const esperadas = BK_EXPECTED[obj.versao] || (obj.versao > BK_VERSION ? Object.keys(obj.manifesto || obj.tabelas) : Object.keys(obj.tabelas));
   const faltando = [...new Set([...esperadas, ...Object.keys(obj.manifesto || {})])].filter((t) => !(t in obj.tabelas));
   const integro = conferencia.every((c) => c.ok === true);
-  return { backup: obj, conferencia, cifrado, integro, completo: faltando.length === 0, faltando };
+  return { backup: obj, conferencia, cifrado, integro, completo: faltando.length === 0, faltando, versao: obj.versao ?? 1 };
 }

@@ -25,6 +25,7 @@ export async function restore(text, pass, db) {
   await db.exec(await readFile(new URL("./schema-restauracao.sql", import.meta.url), "utf8"));
   const out = [];
   for (const [t, pk] of Object.entries(BK_TABLES)) {
+    if (!(t in backup.tabelas)) continue; // arquivo de versão anterior: tabela que ainda não existia
     const rows = backup.tabelas[t];
     const { rows: colInfo } = await db.query(`select column_name, data_type from information_schema.columns where table_name = $1 order by ordinal_position`, [t]);
     const cols = colInfo.map((c) => c.column_name);

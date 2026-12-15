@@ -82,12 +82,22 @@ export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: a
   }
   // ambíguas: havia outro candidato quase tão bom (até 1 ponto de diferença) para a mesma ponta
   const ambiguous: any[] = [];
+  const side = (x: X) => ({ ts: x.r.ts, qtd: x.amt, lado: x.venue === "wallet" ? (x.net || "carteira") : x.venue, dir: x.dir });
   for (const c of chosen) {
-    const rivals = pairs.filter((p) => p !== c && (p.from === c.from || p.to === c.to) && p.s <= c.s + 1).length;
-    if (rivals) {
+    const rivals = pairs.filter((p) => p !== c && (p.from === c.from || p.to === c.to) && p.s <= c.s + 1);
+    if (rivals.length) {
       stats.ambiguas++;
-      ambiguous.push({ ts: c.from.r.ts, ativo: c.from.sym, qtd: c.from.amt, tipo: c.kind, outros: rivals });
+      ambiguous.push({ ts: c.from.r.ts, ativo: c.from.sym, qtd: c.from.amt, tipo: c.kind, outros: rivals.length,
+        escolhido: { de: side(c.from), para: side(c.to), nota: +c.s.toFixed(3) },
+        alternativas: rivals.map((p) => ({ de: side(p.from), para: side(p.to), nota: +p.s.toFixed(3) })) });
     }
+  }
+  // confiança: "comprovada" quando as duas pontas têm o mesmo identificador de transação na blockchain; senão "provável"
+  const hashOf = (r: any) => String(r?.tx_hash || "").toLowerCase().replace(/^0x/, "").split("-")[0];
+  (stats as any).comprovadas = 0; (stats as any).provaveis = 0;
+  for (const c of chosen) {
+    const h1 = hashOf(c.from.r), h2 = hashOf(c.to.r);
+    if (h1 && h1.length >= 32 && !h1.startsWith("csv") && h1 === h2) (stats as any).comprovadas++; else (stats as any).provaveis++;
   }
   // conflitos (v22): uma ponta ficou sem par porque o candidato dela foi usado por um par que tinha alternativa livre.
   // Outra combinação também fecharia dentro das tolerâncias — não troco nada, mas marco para revisão.
@@ -120,8 +130,9 @@ export function buildTransfers(moves: any[], apiMoves: any[], cdc: any[], wtx: a
 // moeda que sai para um destino desconhecido e depois entra de volta (outra carteira sua não cadastrada,
 // staking, troca e destroca) não é venda. Entradas sem origem conhecida "devolvem" as saídas mais antigas (FIFO).
 // rules.v22: só conta como devolução a entrada em até 180 dias depois da saída
-export function unmatchedWalletOuts(wtx: any[], walletUsed: Set<any>, rules: { v22?: boolean } = {}) {
-  const MAXBACK = rules.v22 ? 180 * 24 * H : Infinity;
+export function unmatchedWalletOuts(wtx: any[], walletUsed: Set<any>, rules: { v22?: boolean; backDays?: number } = {}) {
+  // prazo é critério de triagem, não prova; a simulação compara 90/180/365 dias
+  const MAXBACK = rules.backDays ? rules.backDays * 24 * H : rules.v22 ? 180 * 24 * H : Infinity;
   const free = wtx.filter((r) => !walletUsed.has(r) && Number(r.amount) > 0 && !isStab(r.symbol))
     .sort((a, b) => T(a) - T(b));
   const open = new Map<string, { r: any; left: number }[]>(); // saídas ainda sem volta, por ativo

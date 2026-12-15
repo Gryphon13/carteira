@@ -457,3 +457,6 @@ label.inline select { width: auto; }
 .bk-check { margin-top: 10px; }
 .bk-check summary { cursor: pointer; font-size: 14px; }
 .bk-verdict { list-style: none; padding: 0; margin: 8px 0; display: grid; gap: 4px; font-size: 14px; }
+.ir-pend details { margin-top: 4px; }
+.ir-pend .amb { margin: 4px 0 0; padding-left: 18px; font-size: 13px; display: grid; gap: 4px; }
+.ir-decl summary { cursor: pointer; font-size: 14px; margin-top: 8px; }

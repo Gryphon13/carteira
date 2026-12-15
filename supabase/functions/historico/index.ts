@@ -124,7 +124,7 @@ async function saveTrades(userId: string, rows: any[]) {
   }
 }
 
-async function run(userId: string, opts: { dry?: boolean; trace?: string; rules?: string; listFlows?: boolean } = {}) {
+async function run(userId: string, opts: { dry?: boolean; trace?: string; rules?: string; listFlows?: boolean; backDays?: number } = {}) {
   const t0 = Date.now();
   try {
     const r = await runInner(userId, opts);
@@ -136,12 +136,14 @@ async function run(userId: string, opts: { dry?: boolean; trace?: string; rules?
         const b = alt.cb[sym];
         const pmA = a.usd / a.qty, pmB = b && b.qty > 0 ? b.usd / b.qty : null;
         if (pmB == null || Math.abs(pmB / pmA - 1) > 0.005 || Math.abs((b?.qty || 0) / a.qty - 1) > 0.005)
-          faixa.push({ ativo: sym, pm_usd: +pmA.toPrecision(6), pm_usd_sem_limite: pmB != null ? +pmB.toPrecision(6) : null, qtd: +a.qty.toFixed(6), qtd_sem_limite: b ? +b.qty.toFixed(6) : 0 });
+          faixa.push({ ativo: sym, pm_usd: +pmA.toPrecision(6), pm_usd_sem_limite: pmB != null ? +pmB.toPrecision(6) : null, qtd: +a.qty.toFixed(6), qtd_sem_limite: b ? +b.qty.toFixed(6) : 0,
+            qtd_sem_custo_sem_limite: +Math.max(0, a.qty - (b?.qty || 0)).toFixed(6) });
       }
       const anos: any[] = [];
-      for (const y of new Set([...Object.keys(base.gy), ...Object.keys(alt.gy)])) {
-        const d = (alt.gy[y] || 0) - (base.gy[y] || 0);
-        if (Math.abs(d) >= 1) anos.push({ ano: +y, lucro: Math.round(base.gy[y] || 0), lucro_sem_limite: Math.round(alt.gy[y] || 0) });
+      // todos os anos, em centavos (sem arredondar nem omitir diferenças pequenas)
+      for (const y of [...new Set([...Object.keys(base.gy), ...Object.keys(alt.gy)])].sort()) {
+        const a = Math.round((base.gy[y] || 0) * 100) / 100, b = Math.round((alt.gy[y] || 0) * 100) / 100;
+        anos.push({ ano: +y, lucro: a, lucro_sem_limite: b, dif: Math.round((b - a) * 100) / 100 });
       }
       r.faixa = { ativos: faixa, anos };
     } catch (e) { r.faixa = { erro: String((e as Error).message || e) }; }
@@ -154,7 +156,7 @@ async function run(userId: string, opts: { dry?: boolean; trace?: string; rules?
     throw e;
   }
 }
-async function runInner(userId: string, opts: { dry?: boolean; trace?: string; noCap?: boolean; rules?: string; internal?: boolean; listFlows?: boolean } = {}) {
+async function runInner(userId: string, opts: { dry?: boolean; trace?: string; noCap?: boolean; rules?: string; internal?: boolean; listFlows?: boolean; backDays?: number } = {}) {
   const t0 = Date.now();
   const v22 = opts.dry ? opts.rules !== "v21" : RULES_V22_LIVE;
   const left = () => 110_000 - (Date.now() - t0);
@@ -303,7 +305,7 @@ async function runInner(userId: string, opts: { dry?: boolean; trace?: string; n
   rep.transferencias = xfer.stats;
   if (xfer.ambiguous.length) rep.transferencias_ambiguas = xfer.ambiguous.slice(0, 100);
   // 01 — saídas das carteiras sem destino conhecido: baixa na própria data
-  const wOuts = opts.dry || DATED_LIVE ? unmatchedWalletOuts(wtx, xfer.walletUsed, { v22 }) : [];
+  const wOuts = opts.dry || DATED_LIVE ? unmatchedWalletOuts(wtx, xfer.walletUsed, { v22, backDays: opts.dry ? opts.backDays : undefined }) : [];
   const datedOut: any[] = [];
   // "Asset Recovery" (sai o token antigo) + "Token Swap - Distribution" (entra o novo) em até 4 dias = troca de nome
   const used = new Set<any>();
@@ -601,6 +603,7 @@ Deno.serve(async (req) => {
     const trace = dry && typeof body?.trace === "string" ? body.trace.toUpperCase() : undefined;
     const rules = dry && ["v20", "v21", "v22"].includes(body?.rules) ? body.rules : undefined;
     const listFlows = dry && body?.listFlows === true;
+    const backDays = dry && [30, 90, 180, 365, 730].includes(Number(body?.backDays)) ? Number(body.backDays) : undefined;
     if (cronSecret) {
       const { data } = await admin.from("app_config").select("value").eq("key", "cron_secret").single();
       if (!data || data.value !== cronSecret) return json({ erro: "não autorizado" }, 401);
@@ -611,7 +614,7 @@ Deno.serve(async (req) => {
       for (const u of users?.users ?? []) {
         if (!u.email || !emails.has(u.email.toLowerCase())) continue;
         const { data: w } = await admin.from("wallets").select("id").eq("user_id", u.id).eq("kind", "binance").eq("active", true).limit(1);
-        if (w?.length) out.push(await run(u.id, { dry, trace, rules, listFlows }));
+        if (w?.length) out.push(await run(u.id, { dry, trace, rules, listFlows, backDays }));
       }
       return json({ ok: true, resultado: out });
     }
@@ -620,7 +623,7 @@ Deno.serve(async (req) => {
     if (error || !u?.user) return json({ erro: "faça login" }, 401);
     const { data: ok } = await admin.from("allowed_users").select("email").ilike("email", u.user.email || "-").maybeSingle();
     if (!ok) return json({ erro: "usuário sem permissão" }, 403);
-    return json({ ok: true, ...(await run(u.user.id, { dry, trace, rules, listFlows })) });
+    return json({ ok: true, ...(await run(u.user.id, { dry, trace, rules, listFlows, backDays })) });
   } catch (e) {
     return json({ erro: String((e as Error).message || e) }, 500);
   }
